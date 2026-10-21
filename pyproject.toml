@@ -28,14 +28,18 @@ dependencies = [
     "deprecated",
     "m3u8",
     "cryptography",
+    "pillow>=10.4.0",
+    "imagehash>=4.3.1",
+    "browser-cookie3>=0.16.2",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0.0", "pytest-mock>=3.10.0"]
-image = ["pillow==10.4.0"]
+image = ["pillow>=10.4.0"]
 exif = ["pyexiv2"]
-metadata = ["pillow==10.4.0", "pyexiv2"]
-all = ["pillow==10.4.0", "pyexiv2"]
+metadata = ["pillow>=10.4.0", "pyexiv2"]
+all = ["pillow>=10.4.0", "pyexiv2"]
+google = ["ddgs>=9.0.0"]
 
 [project.scripts]
 pinterest-dl = "pinterest_dl.cli:main"

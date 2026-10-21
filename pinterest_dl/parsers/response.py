@@ -78,6 +78,35 @@ class ResponseParser:
 
             origin = f"https://www.pinterest.com/pin/{id}/"
 
+            # Extra metadata used downstream for relevance matching / display
+            title = (
+                item.get("grid_title")
+                or item.get("title")
+                or None
+            )
+            description = (
+                item.get("closeup_unified_description")
+                or item.get("description")
+                or None
+            )
+            link = item.get("link") or None
+
+            # Domain — primárně z Pinterest API pole, fallback parsing z link URL.
+            # Používáno pro quality filtering: trusted art sources (wikiart, moma)
+            # vs spam/marketplace (tumblr, etsy, AI generators).
+            domain = item.get("domain") or None
+            if not domain and link:
+                try:
+                    from urllib.parse import urlparse
+
+                    host = urlparse(link).hostname or ""
+                    # host je ve tvaru "www.wikiart.org" — bereme poslední 2 části
+                    parts = host.split(".")
+                    if len(parts) >= 2:
+                        domain = ".".join(parts[-2:])
+                except Exception:
+                    pass
+
             # Parse video stream if available
             video_stream = cls._parse_video_stream(item)
 
@@ -89,6 +118,10 @@ class ResponseParser:
                     origin=origin,
                     resolution=(width, height),
                     video_stream=video_stream,
+                    title=title,
+                    description=description,
+                    link=link,
+                    domain=domain,
                 )
             )
 

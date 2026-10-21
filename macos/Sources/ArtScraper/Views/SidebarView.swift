@@ -26,7 +26,7 @@ struct SidebarView: View {
                                         .font(.caption)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
-                                        .background(store.selectedStyles.contains(style) ? Color.accentColor.opacity(0.7) : Color.white.opacity(0.07), in: .capsule)
+                                        .background(store.selectedStyles.contains(style) ? Color.accentColor.opacity(0.16) : ArtScraperTheme.raisedBackground, in: .capsule)
                                 }
                             }
                         } else if store.mode == .scrape {
@@ -39,9 +39,26 @@ struct SidebarView: View {
                     if store.mode == .visual {
                         SidebarSection("Oblast hledání") {
                             compactToggle("Oříznout oblast (crop)", isOn: $store.useVisualCrop)
+                            Button("Navrhnout významné oblasti", action: store.suggestRegionsForVisualSearch)
+                                .buttonStyle(.plain).foregroundStyle(.secondary)
+                            if !store.suggestedRegions.isEmpty {
+                                FlowLayout(spacing: 5) {
+                                    ForEach(Array(store.suggestedRegions.enumerated()), id: \.offset) { index, region in
+                                        Button("Oblast \(index + 1)") { store.visualCrop = region; store.useVisualCrop = true }
+                                            .buttonStyle(.bordered).controlSize(.mini)
+                                    }
+                                }
+                            }
                             if store.useVisualCrop, let first = store.visualImages.first {
                                 cropOverlayPreview(url: first)
                             }
+                        }
+                        SidebarSection("Vztah referencí") {
+                            Picker("Vztah referencí", selection: $store.visualCombinationMode) {
+                                ForEach(VisualCombinationMode.allCases) { mode in Text(mode.title).tag(mode) }
+                            }
+                            .pickerStyle(.menu)
+                            Text(store.visualCombinationMode.help).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
 
@@ -64,9 +81,32 @@ struct SidebarView: View {
                             increment: 50,
                             accessibilityLabel: "Počet výsledků"
                         )
-                        compactToggle("Odstranit duplicity", isOn: $store.deduplicate)
                         if store.mode != .visual {
-                            compactToggle("Filtr kvality", isOn: $store.qualityFilter)
+                            compactToggle("Vizuální deduplikace", isOn: $store.deduplicate)
+                            Text("Odstraní podobné obrázky podle náhledů. Přesné URL duplicity odstraňujeme vždy.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        compactToggle("Pouze vysoké rozlišení", isOn: $store.highResolutionOnly)
+                        if store.highResolutionOnly {
+                            Text("Mřížka ukáže horních 30 % obrázků podle počtu pixelů.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if store.mode != .visual {
+                            HStack {
+                                Text("Přísnost kontroly")
+                                Spacer()
+                                Text("\(store.relevanceStrictness) %").monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            ElegantSlider(
+                                value: Binding(get: { Double(store.relevanceStrictness) }, set: { store.relevanceStrictness = Int($0) }),
+                                range: 0...100,
+                                increment: 5,
+                                accessibilityLabel: "Přísnost kontroly relevance"
+                            )
+                            Text(relevanceStrictnessDescription)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                             compactToggle("Vyloučit AI / fan art", isOn: $store.excludeAI)
                         }
                     }
@@ -75,6 +115,27 @@ struct SidebarView: View {
                         SidebarSection("Klíčová slova") {
                             sidebarField("Musí obsahovat", text: $store.includeKeywords)
                             sidebarField("Vyloučit", text: $store.excludeKeywords)
+                        }
+                    }
+
+                    if store.mode != .visual {
+                        SidebarSection("Minimální velikost") {
+                            HStack {
+                                Text("Šířka (px)")
+                                Spacer()
+                                TextField("0", value: $store.minimumWidth, format: .number).frame(width: 80)
+                            }
+                            HStack {
+                                Text("Výška (px)")
+                                Spacer()
+                                TextField("0", value: $store.minimumHeight, format: .number).frame(width: 80)
+                            }
+                            HStack {
+                                Text("Megapixely")
+                                Spacer()
+                                TextField("0", value: $store.minimumMegapixels, format: .number).frame(width: 80)
+                            }
+                            Text("0 = bez omezení").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
 
@@ -106,12 +167,16 @@ struct SidebarView: View {
                     .buttonBorderShape(.roundedRectangle(radius: 7))
                     .controlSize(.large)
                     .disabled(!store.canSearch)
+                    if store.canStopSearch {
+                        Button("Zastavit hledání", action: store.stopSearch)
+                            .buttonStyle(.bordered)
+                    }
                 }
                 .font(.system(size: 12))
                 .padding(14)
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+        .background(ArtScraperTheme.sidebarBackground)
     }
 
     private func sidebarField(_ prompt: String, text: Binding<String>) -> some View {
@@ -119,8 +184,8 @@ struct SidebarView: View {
             .textFieldStyle(.plain)
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .background(Color.black.opacity(0.22), in: .rect(cornerRadius: 5))
-            .overlay { RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.06)) }
+            .background(ArtScraperTheme.fieldBackground, in: .rect(cornerRadius: 5))
+            .overlay { RoundedRectangle(cornerRadius: 5).stroke(ArtScraperTheme.separator) }
     }
 
     private func compactToggle(_ title: String, isOn: Binding<Bool>) -> some View {
@@ -135,6 +200,17 @@ struct SidebarView: View {
     private func toggleStyle(_ style: String) {
         if store.selectedStyles.contains(style) { store.selectedStyles.remove(style) }
         else { store.selectedStyles.insert(style) }
+    }
+
+    private var relevanceStrictnessDescription: String {
+        switch store.relevanceStrictness {
+        case 0..<35:
+            "Volné: důvěřuje hlavně pořadí Pinterestu; může pustit i šum."
+        case 35..<75:
+            "Vyvážené: upřednostní shody se jménem autora, ale neztratí většinu obrazů."
+        default:
+            "Přísné: ponechá jen položky se silnou textovou nebo zdrojovou stopou."
+        }
     }
 
     // MARK: - Visual: drop-zone pro více obrázků
@@ -157,12 +233,12 @@ struct SidebarView: View {
             .padding(.vertical, 14)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(isDropTargeted ? Color.accentColor.opacity(0.18) : Color.black.opacity(0.22))
+                    .fill(isDropTargeted ? Color.accentColor.opacity(0.14) : ArtScraperTheme.fieldBackground)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 7)
                     .strokeBorder(
-                        isDropTargeted ? Color.accentColor : Color.white.opacity(0.1),
+                        isDropTargeted ? Color.accentColor : ArtScraperTheme.separator,
                         style: .init(lineWidth: 1, dash: [3, 3])
                     )
             }

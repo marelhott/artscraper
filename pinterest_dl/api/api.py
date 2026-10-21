@@ -1,3 +1,4 @@
+import json
 import re
 from typing import List, Optional, Tuple
 
@@ -20,9 +21,11 @@ logger = get_logger(__name__)
 
 
 class Api:
+    # Modern UA — Pinterest ties sessions to browser fingerprint; an outdated UA
+    # combined with a fresh browser session triggers soft-blocks (empty results).
     USER_AGENT = (
-        "Mozilla/5.0 (Windows NT 6.1; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/61.0.3163.100 Safari/537.36"
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
     )
 
     def __init__(
@@ -411,7 +414,13 @@ class Api:
         request_url = None
         try:
             request_url = request_builder.build_get(endpoint, options, source_url)
-            response_raw = self._session.get(request_url, timeout=self.timeout)
+            # Search resource requires the search pws-handler; the session default
+            # (pin handler) is rejected with "403 Invalid Resource Request".
+            response_raw = self._session.get(
+                request_url,
+                timeout=self.timeout,
+                headers={"x-pinterest-pws-handler": "www/search/[scope].js"},
+            )
 
             # Dump API call if enabled
             if self.dumper:
@@ -439,9 +448,17 @@ class Api:
             response_snippet = (
                 response_raw.text[:500] if response_raw.text else "<empty>"
             )
-            raise requests.JSONDecodeError(
-                f"Failed to decode JSON response: {e}. Response snippet: {response_snippet}"
+            logger.warning(
+                "Pinterest returned non-JSON (HTTP %s): %s",
+                response_raw.status_code,
+                response_snippet,
             )
+            # json.JSONDecodeError requires (msg, doc, pos).
+            raise json.JSONDecodeError(
+                f"Failed to decode JSON response: {e}. Response snippet: {response_snippet}",
+                response_raw.text or "",
+                0,
+            ) from e
         return PinResponse(request_url, json_response)
 
     def _validate_num(self, num: int) -> None:

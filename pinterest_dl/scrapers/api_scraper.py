@@ -21,6 +21,9 @@ logger = get_logger(__name__)
 
 
 class ApiScraper:
+    # Process-wide memo: session cookies produce empty search results
+    # (Pinterest soft-block). Skips futile cookie attempts on later queries.
+    _session_soft_blocked = False
     """Pinterest scraper using the unofficial Pinterest API."""
 
     def __init__(
@@ -49,6 +52,8 @@ class ApiScraper:
         self.max_retries = max_retries
         self.retry_delay = retry_delay
         self.cookies = None
+        # GUI jobs may stop between network requests; CLI defaults to uninterrupted.
+        self.cancelled = lambda: False
 
     def with_cookies(self, cookies: list[dict[str, Any]]) -> "ApiScraper":
         """Load cookies to the current session.
@@ -230,10 +235,6 @@ class ApiScraper:
         Returns:
             List[PinterestMedia]: List of scraped PinterestMedia objects.
         """
-        images = []
-        remains = num
-        batch_count = 0
-
         if " " in query:
             query = request_builder.url_encode(query)
         url = f"https://www.pinterest.com/search/pins/?q={query}&rs=typed"
@@ -241,9 +242,43 @@ class ApiScraper:
         logger.info(f"Starting search scrape for query: '{query}', target: {num} items")
         if self.verbose:
             logger.debug(f"Search URL: {url}")
+
+        # Pinterest soft-blocks flagged sessions by returning success with an
+        # empty result list; anonymous search keeps working. Once detected,
+        # remember it process-wide so parallel/subsequent queries skip the
+        # doomed cookie attempt instead of paying for it every time.
+        use_cookies = self.cookies if not ApiScraper._session_soft_blocked else None
+        images = self._search_run(
+            url, num, min_resolution, delay, bookmarksCount, caption_from_title, use_cookies
+        )
+        if not images and use_cookies:
+            logger.warning(
+                "Search with session cookies returned 0 results — retrying anonymously."
+            )
+            images = self._search_run(
+                url, num, min_resolution, delay, bookmarksCount, caption_from_title, None
+            )
+            if images:
+                ApiScraper._session_soft_blocked = True
+        return images
+
+    def _search_run(
+        self,
+        url: str,
+        num: int,
+        min_resolution: Tuple[int, int],
+        delay: float,
+        bookmarksCount: int,
+        caption_from_title: bool,
+        cookies,
+    ) -> List[PinterestMedia]:
+        images = []
+        remains = num
+        batch_count = 0
+
         api = Api(
             url,
-            self.cookies,
+            cookies,
             timeout=self.timeout,
             dump=self.dump,
         )
@@ -251,6 +286,8 @@ class ApiScraper:
 
         with tqdm(total=num, desc="Scraping Search", disable=self.verbose) as pbar:
             while remains > 0:
+                if self.cancelled():
+                    break
                 batch_size = min(50, remains)
                 try:
                     current_img_batch, bookmarks = self._search_images(
@@ -368,6 +405,8 @@ class ApiScraper:
 
         with tqdm(total=num, desc="Scraping Pins", disable=self.verbose) as pbar:
             while remains > 0:
+                if self.cancelled():
+                    break
                 batch_size = min(50, remains)
                 try:
                     current_img_batch, bookmarks = self._get_images(
@@ -456,6 +495,8 @@ class ApiScraper:
             max_consecutive_failures = 3
 
             while remains > 0:
+                if self.cancelled():
+                    break
                 batch_size = min(50, remains)
                 try:
                     current_img_batch, bookmarks = self._get_images_with_retry(
@@ -614,6 +655,8 @@ class ApiScraper:
         remains = num
 
         while remains > 0:
+            if self.cancelled():
+                break
             batch_size = min(50, remains)
             try:
                 current_batch, bookmarks = self._get_section_images(
@@ -764,6 +807,8 @@ class ApiScraper:
         last_error = None
 
         for attempt in range(self.max_retries + 1):
+            if self.cancelled():
+                raise InterruptedError("Search stopped")
             try:
                 return self._get_images(
                     api,

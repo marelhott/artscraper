@@ -24,10 +24,16 @@ def append_json(data: Dict[str, Any], file_path: str | Path, indent: int | None 
 
 
 def write_json(
-    data: Dict[str, Any] | List[Dict[str, Any]], file_path: str | Path, indent: int | None = None
+    data: Dict[str, Any] | List[Dict[str, Any]], file_path: str | Path, indent: int | None = None,
+    *, private: bool = False
 ) -> None:
-    with open(file_path, "w") as f:
-        json.dump(data, f, indent=indent)
+    if private:
+        with os.fdopen(os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(data, f, indent=indent)
+    else:
+        with open(file_path, "w") as f:
+            json.dump(data, f, indent=indent)
 
 
 def read_json(filename: str | Path) -> Dict[str, Any] | List[Dict[str, Any]]:

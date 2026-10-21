@@ -67,13 +67,15 @@ actor VisualReRanker {
     // MARK: - Veřejné API
 
     /// Seřadí piny podle vizuální podobnosti k dotazovacím obrázkům.
-    /// U více dotazovacích obrázků se bere **minimální** vzdálenost (nejlepší shoda).
+    /// U více dotazovacích obrázků lze použít buď nejlepší shodu, nebo přísný
+    /// průnik: průměr + penalizace nejslabší reference.
     /// Zahodí piny s vzdáleností nad `similarityThreshold`.
     ///
     /// - Returns: Seřazené (pin, distance) dvojice — nejpodobnější první.
     func rerank(
         pins: [PinterestPin],
-        queries: [Data]
+        queries: [Data],
+        strategy: VisualCombinationMode = .any
     ) async -> [(pin: PinterestPin, distance: Float)] {
         guard !pins.isEmpty, !queries.isEmpty else {
             return pins.map { ($0, 0) }
@@ -96,7 +98,7 @@ actor VisualReRanker {
                     await self.acquireSlot()
                     // release slot až po dokončení celé úlohy (download + score).
                     let thumbData = await self.download(url: pin.imageMediumURL, session: session)
-                    let score: Float? = await self.score(thumbData: thumbData)
+                    let score: Float? = await self.score(thumbData: thumbData, strategy: strategy)
                     await self.releaseSlot()
                     return (idx, score)
                 }
@@ -147,14 +149,19 @@ actor VisualReRanker {
     /// Actor-isolated: změří vizuální vzdálenost náhledu pinu k dotazovacím obrázkům.
     /// VNFeaturePrintObservation zůstává uvnitř actoru (není Sendable) — vracíme jen Float.
     /// Vrací minimální vzdálenost přes všechny dotazy (nejlepší shoda), nil při selhání.
-    private func score(thumbData: Data?) -> Float? {
+    private func score(thumbData: Data?, strategy: VisualCombinationMode) -> Float? {
         guard let thumbData, let pinFP = featurePrint(data: thumbData) else { return nil }
-        var best: Float = .infinity
+        var distances: [Float] = []
         for q in queryFeaturePrints {
             var d: Float = 0
-            if (try? q.computeDistance(&d, to: pinFP)) != nil, d < best { best = d }
+            if (try? q.computeDistance(&d, to: pinFP)) != nil { distances.append(d) }
         }
-        return best == .infinity ? nil : best
+        guard !distances.isEmpty else { return nil }
+        switch strategy {
+        case .any: return distances.min()
+        case .intersection:
+            return distances.reduce(0, +) / Float(distances.count) + (distances.max() ?? 0) * 0.35
+        }
     }
 
     // MARK: - Stahování náhledu

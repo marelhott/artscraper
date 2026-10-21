@@ -236,7 +236,7 @@ def main() -> None:
                 sys.exit(1)
 
             # save cookies
-            io.write_json(cookies, args.output, 4)
+            io.write_json(cookies, args.output, 4, private=True)
             print(f"\n[SUCCESS] Authenticated cookies saved to '{args.output}'")
 
             # print instructions

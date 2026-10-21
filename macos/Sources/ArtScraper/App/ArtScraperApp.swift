@@ -34,5 +34,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        // AsyncImage jde přes URLSession.shared — výchozí cache (pár MB) se
+        // u stovek náhledů okamžitě vyčerpá a obrázky se stahují při každém
+        // scrollu znovu. 128 MB RAM / 1 GB disk drží celé sezení.
+        URLCache.shared = URLCache(
+            memoryCapacity: 128 * 1024 * 1024,
+            diskCapacity: 1024 * 1024 * 1024
+        )
     }
 }

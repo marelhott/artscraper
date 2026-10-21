@@ -40,6 +40,12 @@ class PinterestMedia:
         origin: Optional[str],
         resolution: Tuple[int, int],
         video_stream: Optional[VideoStreamInfo] = None,
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        link: Optional[str] = None,
+        source: Optional[str] = None,
+        domain: Optional[str] = None,
+        thumbnail: Optional[str] = None,
     ) -> None:
         """Initialize Pinterest media object.
 
@@ -50,6 +56,13 @@ class PinterestMedia:
             origin: Pinterest pin URL.
             resolution: Image resolution as (width, height).
             video_stream: Optional video stream information if available.
+            title: Optional pin title (used for relevance matching).
+            description: Optional pin description (used for relevance matching).
+            link: Optional source link the pin points to (used for relevance matching).
+            source: Optional label identifying where the media came from (e.g. 'pinterest', 'google').
+            domain: Optional source domain of the pin (e.g. 'wikiart.org', 'tumblr.com').
+                Used for quality filtering — trusted art sources get priority,
+                spam/marketplace domains get penalized.
         """
         self.id = id
         self.src = src
@@ -57,6 +70,12 @@ class PinterestMedia:
         self.origin = origin
         self.resolution = resolution
         self.video_stream = video_stream
+        self.title = title
+        self.description = description
+        self.link = link
+        self.source = source
+        self.domain = domain
+        self.thumbnail = thumbnail
         self.local_path: Optional[Path] = None
 
     def set_local_path(self, path: str | Path) -> None:
@@ -86,6 +105,18 @@ class PinterestMedia:
                 "y": self.resolution[1] if has_valid_resolution else None,
             },
         }
+        if self.thumbnail:
+            data["thumbnail"] = self.thumbnail
+        if self.title:
+            data["title"] = self.title
+        if self.description:
+            data["description"] = self.description
+        if self.link:
+            data["link"] = self.link
+        if self.source:
+            data["source"] = self.source
+        if self.domain:
+            data["domain"] = self.domain
         if self.video_stream:
             data["media_stream"] = {
                 "video": {
@@ -127,6 +158,12 @@ class PinterestMedia:
             if "resolution" in data
             else (0, 0),
             video_stream=video_stream,
+            title=data.get("title"),
+            description=data.get("description"),
+            link=data.get("link"),
+            source=data.get("source"),
+            domain=data.get("domain"),
+            thumbnail=data.get("thumbnail"),
         )
 
     def __str__(self) -> str:

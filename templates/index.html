@@ -726,8 +726,8 @@
             <div class="field">
               <label class="field-label">Výsledků</label>
               <div class="slider-row">
-                <input type="range" id="count-artist" min="10" max="2000" value="500" step="10">
-                <div class="slider-val" id="count-artist-val">500</div>
+                <input type="range" id="count-artist" min="10" max="2000" value="1000" step="10">
+                <div class="slider-val" id="count-artist-val">1000</div>
               </div>
             </div>
           </div>
@@ -754,6 +754,64 @@
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- Filters -->
+        <div class="sidebar-section">
+          <label class="sec-label">Filtry</label>
+          <div class="field">
+            <label class="field-label">Zdroje</label>
+            <div class="chips" id="src-chips">
+              <div class="chip active" data-src="pinterest" onclick="toggleSrcChip(this)">Pinterest</div>
+              <div class="chip active" data-src="google" onclick="toggleSrcChip(this)">Google/Web</div>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label">Min. šířka (px)</label>
+            <div class="slider-row">
+              <input type="range" id="min-w" min="0" max="4000" value="0" step="50"
+                     oninput="$('min-w-val').textContent=this.value">
+              <div class="slider-val" id="min-w-val">0</div>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label">Min. výška (px)</label>
+            <div class="slider-row">
+              <input type="range" id="min-h" min="0" max="4000" value="0" step="50"
+                     oninput="$('min-h-val').textContent=this.value">
+              <div class="slider-val" id="min-h-val">0</div>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label">Min. megapixely</label>
+            <div class="slider-row">
+              <input type="range" id="min-mp" min="0" max="30" value="0" step="0.5"
+                     oninput="$('min-mp-val').textContent=this.value">
+              <div class="slider-val" id="min-mp-val">0</div>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label">Pouze s obsahem (čárkou)</label>
+            <input class="field-input" type="text" id="kw-include" spellcheck="false"
+                   placeholder="např. painter, malba, museum">
+          </div>
+          <div class="field">
+            <label class="field-label">Vyloučit slova (čárkou)</label>
+            <input class="field-input" type="text" id="kw-exclude" spellcheck="false"
+                   placeholder="např. schloss, castle, temu, shoe">
+          </div>
+          <label class="modal-check" style="margin-top:4px">
+            <input type="checkbox" id="dedup-toggle" checked>
+            <span>Deduplikovat reposty (pHash)</span>
+          </label>
+          <label class="modal-check">
+            <input type="checkbox" id="hard-filter-toggle" checked>
+            <span>Tvrdý filtr kvality (jen vysoce relevantní — muzejní zdroje, originály)</span>
+          </label>
+          <label class="modal-check">
+            <input type="checkbox" id="exclude-ai-toggle" checked>
+            <span>Vyloučit AI generované imitace / fan art</span>
+          </label>
         </div>
 
         <!-- Search button + status -->
@@ -899,7 +957,30 @@ function toggleChip(el) {
   }
 }
 function getActiveChips() {
-  return [...document.querySelectorAll('.chip.active')].map(c => c.dataset.kw).filter(Boolean);
+  return [...document.querySelectorAll('#chips .chip.active')].map(c => c.dataset.kw).filter(Boolean);
+}
+
+/* ── source chips ────────────────────────────────────────────────── */
+function toggleSrcChip(el) {
+  el.classList.toggle('active');
+  // ensure at least one source stays on
+  if (!document.querySelector('#src-chips .chip.active')) el.classList.add('active');
+}
+function getActiveSources() {
+  return [...document.querySelectorAll('#src-chips .chip.active')].map(c => c.dataset.src).filter(Boolean);
+}
+function getFilterParams() {
+  return {
+    sources: getActiveSources(),
+    min_w: parseInt($('min-w').value) || 0,
+    min_h: parseInt($('min-h').value) || 0,
+    min_mp: parseFloat($('min-mp').value) || 0,
+    dedup: $('dedup-toggle').checked,
+    hard_filter: $('hard-filter-toggle').checked,
+    exclude_ai: $('exclude-ai-toggle').checked,
+    kw_include: $('kw-include').value.trim(),
+    kw_exclude: $('kw-exclude').value.trim(),
+  };
 }
 
 /* ── sliders ──────────────────────────────────────────────────────── */
@@ -965,6 +1046,15 @@ function createGridItem(img) {
   image.onerror = () => { image.style.display = 'none'; };
   image.setAttribute('loading', 'eager');
   item.appendChild(image);
+
+  if (img.source && img.source !== 'pinterest') {
+    const tag = document.createElement('div');
+    tag.textContent = img.source === 'duckduckgo' ? 'Web' : 'Google';
+    tag.style.cssText = 'position:absolute;top:4px;left:4px;padding:1px 6px;'
+      + 'background:rgba(0,0,0,.72);border-radius:4px;font-size:9px;font-weight:600;'
+      + 'color:#fff;z-index:3;pointer-events:none;letter-spacing:.02em;text-transform:uppercase';
+    item.appendChild(tag);
+  }
 
   if (img.alt) {
     const tip = document.createElement('div');
@@ -1049,13 +1139,13 @@ async function startSearch() {
     const chips = getActiveChips();
     currentOutput = $('output-artist').value.trim();
     currentQuery  = chips.length ? `${name} ${chips.join(' ')}` : name;
-    payload = { mode: 'artist', name, chips, count: parseInt($('count-artist').value) };
+    payload = { mode: 'artist', name, chips, count: parseInt($('count-artist').value), ...getFilterParams() };
   } else {
     const query = $('pin-url').value.trim();
     if (!query) { addLine('Chyba: zadejte Pinterest URL', 'err'); return; }
     currentOutput = $('output-url').value.trim();
     currentQuery  = query;
-    payload = { mode: 'scrape', query, count: parseInt($('count-url').value) };
+    payload = { mode: 'scrape', query, count: parseInt($('count-url').value), ...getFilterParams() };
   }
 
   clearLog();
