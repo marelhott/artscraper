@@ -198,7 +198,7 @@ struct ResultsView: View {
 
     private var emptyText: String {
         if store.isSearching { return "Výsledky se ukážou po seřazení." }
-        if !store.allResults.isEmpty { return "Uvolněte filtr doložení nebo rozlišení." }
+        if !store.allResults.isEmpty { return "Uvolněte filtr doložení nebo kvality vpravo." }
         return store.mode == .image
             ? "Přidejte obraz, vpravo případně označte výřez a spusťte hledání."
             : "Zadejte umělce, téma nebo adresu nástěnky do pole dole."
@@ -354,7 +354,16 @@ private struct FocusableGridCard: View {
             .opacity(hovered || selected ? 1 : 0)
             .accessibilityLabel(selected ? "Zrušit výběr" : "Vybrat")
         }
-        .overlay(alignment: .bottomLeading) { EvidenceTag(item: item, hovered: hovered).padding(6) }
+        .overlay(alignment: .bottomLeading) {
+            if hovered, let size = item.sizeLabel {
+                Text(size)
+                    .font(.system(size: 10, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.black.opacity(0.68), in: .rect(cornerRadius: 5))
+                    .padding(6)
+            }
+        }
         .clipShape(.rect(cornerRadius: 8))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
@@ -373,40 +382,11 @@ private struct FocusableGridCard: View {
     }
 }
 
-/// Jak je obraz doložený. V klidu jen to, co si zaslouží pozornost; po najetí i důvod.
-private struct EvidenceTag: View {
-    let item: MediaItem
-    let hovered: Bool
-
-    var body: some View {
-        if item.isSimilar {
-            tag("Podobné", icon: "square.on.square")
-        } else if let evidence = item.evidence {
-            if hovered {
-                tag("\(evidence.title): \(item.note ?? "")", icon: icon(evidence))
-            } else if evidence != .probable {
-                tag(evidence == .confirmed ? nil : evidence.title, icon: icon(evidence))
-            }
-        }
-    }
-
-    private func icon(_ evidence: Evidence) -> String {
-        switch evidence {
-        case .confirmed: "checkmark.seal.fill"
-        case .probable: "seal"
-        case .uncertain: "questionmark"
-        }
-    }
-
-    private func tag(_ text: String?, icon: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-            if let text { Text(text).lineLimit(2) }
-        }
-        .font(.system(size: 10, weight: .medium))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(.black.opacity(0.68), in: .rect(cornerRadius: 5))
+private extension MediaItem {
+    var sizeLabel: String? {
+        guard let dimensions else { return nil }
+        guard let fileBytes else { return dimensions }
+        return "\(dimensions), \(ByteCountFormatter.string(fromByteCount: Int64(fileBytes), countStyle: .file))"
     }
 }
 

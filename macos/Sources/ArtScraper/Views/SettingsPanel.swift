@@ -24,6 +24,8 @@ struct SettingsPanel: View {
                     case .image: imageSettings
                     }
                     divider
+                    qualitySettings
+                    divider
                     amount
                     divider
                     filters
@@ -109,6 +111,49 @@ struct SettingsPanel: View {
         }
     }
 
+    private var qualitySettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Kvalita obrázků").font(Studio.bodyStrong)
+            choice("Rozlišení", selection: $store.quality.minMegapixels) {
+                Text("Jakékoli").tag(0.0)
+                ForEach([0.5, 1, 2, 4, 8, 12], id: \.self) { Text("aspoň \($0.formatted()) MP").tag($0) }
+            }
+            choice("Kratší strana", selection: $store.quality.minShortSide) {
+                Text("Jakákoli").tag(0)
+                ForEach([800, 1200, 1600, 2400, 3200], id: \.self) { Text("aspoň \(String($0)) px").tag($0) }
+            }
+            choice("Tvar", selection: $store.quality.orientation) {
+                ForEach(Orientation.allCases) { Text($0.title).tag($0) }
+            }
+            choice("Řadit", selection: $store.quality.sort) {
+                ForEach(ResultSort.allCases) { Text($0.title).tag($0) }
+            }
+            Toggle("Skrýt silně komprimované", isOn: $store.quality.hideCompressed)
+            if store.checkingSizes > 0 {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    hint("Zjišťuji skutečné rozměry, zbývá \(store.checkingSizes).")
+                }
+            } else if store.quality.isActive && !store.allResults.isEmpty {
+                hint("Vyhovuje \(store.results.count) z \(store.allResults.count).")
+            }
+            if store.quality.isActive {
+                Button("Zrušit filtr kvality") {
+                    store.quality = QualityFilter(sort: store.quality.sort)
+                }
+                .buttonStyle(StudioButtonStyle())
+            }
+        }
+    }
+
+    private func choice<Value: Hashable>(_ title: String, selection: Binding<Value>, @ViewBuilder options: () -> some View) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Picker(title, selection: selection, content: options).labelsHidden().fixedSize()
+        }
+    }
+
     private var amount: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -140,17 +185,9 @@ struct SettingsPanel: View {
             if filtersExpanded {
                 Toggle("Vyloučit AI a kopie", isOn: $store.excludeAI)
                 if store.mode == .text { Toggle("Sloučit stejné obrázky", isOn: $store.deduplicate) }
-                Toggle("Jen nejvyšší rozlišení (30 %)", isOn: $store.highResolutionOnly)
                 TextField("Musí obsahovat (čárkami)", text: $store.includeKeywords).studioField()
                 TextField("Nesmí obsahovat", text: $store.excludeKeywords).studioField()
-                number("Min. šířka (px)", value: $store.minimumWidth)
-                number("Min. výška (px)", value: $store.minimumHeight)
-                HStack {
-                    Text("Min. megapixely")
-                    Spacer()
-                    TextField("0", value: $store.minimumMegapixels, format: .number).studioField().frame(width: 86)
-                }
-                hint("0 znamená bez omezení. Rozměry, slova a AI se použijí při dalším hledání.")
+                hint("Slova a AI se použijí při dalším hledání.")
             }
         }
     }
@@ -174,13 +211,5 @@ struct SettingsPanel: View {
 
     private func hint(_ text: String) -> some View {
         Text(text).font(Studio.small).foregroundStyle(Studio.textSecondary).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func number(_ title: String, value: Binding<Int>) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            TextField("0", value: value, format: .number).studioField().frame(width: 86)
-        }
     }
 }

@@ -81,6 +81,10 @@ struct MediaItem: Codable, Identifiable, Hashable, Sendable {
     var note: String?
     /// Nalezeno podle vzhledu k vybraným obrazům, autorství nedokládá.
     var isSimilar = false
+    /// Velikost originálu v bajtech (ze sondy).
+    var fileBytes: Int?
+    /// `resolution` platí pro originál, ne pro zmenšenou kopii.
+    var sizeVerified = false
 
     var dimensions: String? {
         guard let resolution, resolution.count >= 2 else { return nil }

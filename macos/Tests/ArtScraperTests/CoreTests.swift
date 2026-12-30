@@ -197,3 +197,56 @@ final class LiveTests: XCTestCase {
         XCTAssertGreaterThan(outcome.items.count, 40)
     }
 }
+
+final class QualityTests: XCTestCase {
+    private func sized(_ id: String, _ width: Int, _ height: Int, bytes: Int? = nil, verified: Bool = true) -> MediaItem {
+        var value = item(id)
+        value.resolution = [width, height]
+        value.fileBytes = bytes
+        value.sizeVerified = verified
+        return value
+    }
+
+    func testResolutionShapeAndCompression() {
+        let items = [sized("small", 800, 600), sized("tall", 2000, 3000, bytes: 1_500_000),
+                     sized("wide", 3000, 2000, bytes: 100_000)]
+        var filter = QualityFilter(minMegapixels: 2)
+        XCTAssertEqual(filter.apply(items, checking: false).map(\.id.value), ["tall", "wide"])
+        filter.hideCompressed = true
+        XCTAssertEqual(filter.apply(items, checking: false).map(\.id.value), ["tall"])
+        filter = QualityFilter(orientation: .landscape, sort: .resolution)
+        XCTAssertEqual(filter.apply(items, checking: false).map(\.id.value), ["wide", "small"])
+        XCTAssertEqual(QualityFilter(minShortSide: 1200).apply(items, checking: false).count, 2)
+    }
+
+    func testUnverifiedSizeWaitsForProbe() {
+        let items = [sized("preview", 474, 300, verified: false)]
+        XCTAssertEqual(QualityFilter(minMegapixels: 2).apply(items, checking: true).count, 1)
+        XCTAssertEqual(QualityFilter(minMegapixels: 2).apply(items, checking: false).count, 0)
+    }
+
+    func testHeaderParsing() throws {
+        XCTAssertEqual(ImageProbe.totalBytes(contentRange: "bytes 0-131071/845213"), 845213)
+        let context = CGContext(data: nil, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let jpeg = try XCTUnwrap(ImageTools.jpeg(context.makeImage()!, maxSide: 320))
+        let size = try XCTUnwrap(ImageProbe.dimensions(jpeg))
+        XCTAssertEqual([size.width, size.height], [320, 200])
+    }
+}
+
+final class LiveProbeTests: XCTestCase {
+    func testProbeReturnsOriginalSize() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ARTSCRAPER_LIVE"] == "1", "živé testy vypnuté")
+        let pins = try await PinterestClient.shared.search("Luc Tuymans painting").items.prefix(12)
+        var matching = 0, found = 0
+        for pin in pins {
+            guard let info = await ImageProbe.probe(pin) else { continue }
+            found += 1
+            if pin.resolution == [info.width, info.height] && info.bytes != nil { matching += 1 }
+        }
+        print("LIVE probe: \(found)/\(pins.count), shoda s Pinterestem \(matching)")
+        XCTAssertGreaterThan(found, 8)
+        XCTAssertGreaterThan(matching, 8)
+    }
+}

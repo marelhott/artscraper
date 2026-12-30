@@ -30,9 +30,6 @@ final class AppStore {
     var excludeAI = true { didSet { save(excludeAI, "excludeAI") } }
     var includeKeywords = "" { didSet { save(includeKeywords, "includeKeywords") } }
     var excludeKeywords = "" { didSet { save(excludeKeywords, "excludeKeywords") } }
-    var minimumWidth = 0 { didSet { save(minimumWidth, "minimumWidth") } }
-    var minimumHeight = 0 { didSet { save(minimumHeight, "minimumHeight") } }
-    var minimumMegapixels = 0.0 { didSet { save(minimumMegapixels, "minimumMegapixels") } }
     var resultLimit = 500 { didSet { save(resultLimit, "resultLimit") } }
 
     // Hledání podle obrázku
@@ -48,7 +45,10 @@ final class AppStore {
     private(set) var results: [MediaItem] = []
     var evidenceFilter: EvidenceFilter = .all { didSet { save(evidenceFilter.rawValue, "evidenceFilter"); refreshResults() } }
     var originFilter: ResultOrigin = .all { didSet { refreshResults() } }
-    var highResolutionOnly = false { didSet { refreshResults() } }
+    var quality = QualityFilter() { didSet { if quality != oldValue { saveQuality(); refreshResults() } } }
+    /// Kolik originálů ještě čeká na zjištění rozměrů.
+    private(set) var checkingSizes = 0
+    private var probeTask: Task<Void, Never>?
     var selectedIDs: Set<FlexibleID> = []
     var logs: [String] = []
     var warnings: [String] = []
@@ -114,7 +114,6 @@ final class AppStore {
 
     private var filters: ResultFilters {
         ResultFilters(
-            minWidth: minimumWidth, minHeight: minimumHeight, minMegapixels: minimumMegapixels,
             include: ResultFilters.terms(includeKeywords), exclude: ResultFilters.terms(excludeKeywords),
             excludeAI: excludeAI)
     }
@@ -132,6 +131,7 @@ final class AppStore {
     func stopSearch() {
         searchTask?.cancel()
         searchTask = nil
+        stopProbing()
         generation += 1
         isSearching = false
         statusText = "Hledání zastaveno"
@@ -191,6 +191,7 @@ final class AppStore {
 
     private func run(keepResults: Bool, _ operation: @escaping @Sendable (TextSearch.Report) async throws -> SearchOutcome) {
         remember()
+        stopProbing()
         generation += 1
         let current = generation
         isSearching = true
@@ -220,6 +221,7 @@ final class AppStore {
                 logs += outcome.warnings
                 progress = 1
                 if !keepResults { statusText = countText }
+                probeSizes()
             } catch is CancellationError {
                 return
             } catch {
@@ -252,6 +254,57 @@ final class AppStore {
         statusText = added.isEmpty ? "Nic nového podobného" : "Přidáno \(added.count) podobných"
     }
 
+    // MARK: - Skutečné rozměry
+
+    private func stopProbing() {
+        probeTask?.cancel()
+        probeTask = nil
+        checkingSizes = 0
+    }
+
+    private func probeSizes() {
+        stopProbing()
+        let pending = allResults.filter { $0.fileBytes == nil }
+        guard !pending.isEmpty else { return }
+        checkingSizes = pending.count
+        probeTask = Task {
+            var found: [FlexibleID: ImageProbe.Info] = [:]
+            var done = 0
+            await withTaskGroup(of: (FlexibleID, ImageProbe.Info?).self) { group in
+                var iterator = pending.makeIterator()
+                func enqueue() {
+                    guard !Task.isCancelled, let item = iterator.next() else { return }
+                    group.addTask { (item.id, await ImageProbe.probe(item)) }
+                }
+                for _ in 0..<8 { enqueue() }
+                while let (id, info) = await group.next() {
+                    if Task.isCancelled { break }
+                    done += 1
+                    found[id] = info
+                    enqueue()
+                    // Po dávkách, ať se mřížka nepřekresluje po každém obrázku.
+                    if done % 40 == 0 || done == pending.count {
+                        checkingSizes = pending.count - done
+                        applySizes(found)
+                        found = [:]
+                    }
+                }
+                group.cancelAll()
+            }
+        }
+    }
+
+    private func applySizes(_ found: [FlexibleID: ImageProbe.Info]) {
+        var updated = allResults
+        for index in updated.indices {
+            guard let info = found[updated[index].id] else { continue }
+            updated[index].resolution = [info.width, info.height]
+            updated[index].fileBytes = info.bytes
+            updated[index].sizeVerified = true
+        }
+        allResults = updated
+    }
+
     // MARK: - Zobrazení výsledků
 
     private func refreshResults() {
@@ -265,11 +318,7 @@ final class AppStore {
             // Podobné nemají doložení, filtr doložení se jich netýká.
             items = items.filter { $0.isSimilar || ($0.evidence ?? .confirmed) >= evidenceFilter.minimum }
         }
-        if highResolutionOnly {
-            let ranked = items.filter { $0.pixelCount > 0 }.sorted { $0.pixelCount > $1.pixelCount }
-            let count = min(ranked.count, max(12, Int((Double(ranked.count) * 0.3).rounded(.up))))
-            items = Array(ranked.prefix(count))
-        }
+        items = quality.apply(items, checking: checkingSizes > 0)
         results = items
         selectedIDs.formIntersection(Set(items.map(\.id)))
     }
@@ -298,6 +347,7 @@ final class AppStore {
         warnings = []
         resetResearch()
         statusText = countText
+        probeSizes()
     }
 
     private func resetResearch() {
@@ -535,8 +585,23 @@ final class AppStore {
 
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
 
+    private func saveQuality() {
+        save(quality.minMegapixels, "quality.megapixels")
+        save(quality.minShortSide, "quality.shortSide")
+        save(quality.orientation.rawValue, "quality.orientation")
+        save(quality.hideCompressed, "quality.hideCompressed")
+        save(quality.sort.rawValue, "quality.sort")
+    }
+
     private func restore() {
         func value<T>(_ key: String) -> T? { defaults.object(forKey: key) as? T }
+        var saved = QualityFilter()
+        saved.minMegapixels = value("quality.megapixels") ?? 0
+        saved.minShortSide = value("quality.shortSide") ?? 0
+        saved.orientation = Orientation(rawValue: value("quality.orientation") ?? "") ?? .any
+        saved.hideCompressed = value("quality.hideCompressed") ?? false
+        saved.sort = ResultSort(rawValue: value("quality.sort") ?? "") ?? .relevance
+        quality = saved
         if let raw: String = value("mode"), let saved = SearchMode(rawValue: raw) { mode = saved }
         if let saved: String = value("query") { query = saved }
         if let saved: Bool = value("isArtist") { isArtist = saved }
@@ -547,9 +612,6 @@ final class AppStore {
         if let saved: Bool = value("excludeAI") { excludeAI = saved }
         if let saved: String = value("includeKeywords") { includeKeywords = saved }
         if let saved: String = value("excludeKeywords") { excludeKeywords = saved }
-        if let saved: Int = value("minimumWidth") { minimumWidth = saved }
-        if let saved: Int = value("minimumHeight") { minimumHeight = saved }
-        if let saved: Double = value("minimumMegapixels") { minimumMegapixels = saved }
         if let saved: Int = value("resultLimit") { resultLimit = saved }
         if let saved: Double = value("looseness") { looseness = saved }
         if let saved: String = value("outputDirectory") { outputDirectory = saved }
