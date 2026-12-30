@@ -38,7 +38,7 @@ struct ContentView: View {
             PreviewView(item: item, selected: store.selectedIDs.contains(item.id)) { store.toggle(item) }
         }
         .sheet(item: $store.selectedInspection) { item in
-            ProvenanceSheet(item: item, grade: store.provenance(for: item), openSource: { store.openSource(item) })
+            ProvenanceSheet(item: item, openSource: { store.openSource(item) })
         }
         .onChange(of: visualAuth.isLoginSheetPresented) { _, presented in
             if presented { PinterestLoginWindowController.shared.show() }
@@ -57,16 +57,16 @@ struct ContentView: View {
 
 private struct ProvenanceSheet: View {
     let item: MediaItem
-    let grade: ProvenanceGrade
     let openSource: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Zdroj a připravenost reference").font(.title3.weight(.semibold))
-            AsyncImage(url: item.src) { image in image.resizable().scaledToFit() } placeholder: { ProgressView() }
+            Text("Zdroj a autorství").font(.title3.weight(.semibold))
+            AsyncImage(url: item.previewURL) { image in image.resizable().scaledToFit() } placeholder: { ProgressView() }
                 .frame(maxHeight: 240).frame(maxWidth: .infinity).background(.quaternary, in: .rect(cornerRadius: 8))
-            LabeledContent("Důvěryhodnost", value: grade.rawValue)
+            LabeledContent("Autorství", value: item.isSimilar ? "Nedoloženo (podobný vzhled)" : item.evidence?.title ?? "Neposuzováno")
+            if let note = item.note { LabeledContent("Důvod", value: note) }
             LabeledContent("Rozlišení", value: item.dimensions ?? "Neznámé")
             LabeledContent("Doména", value: item.domain ?? item.sourceURL?.host ?? "Neznámá")
             if let source = item.sourceURL { Text(source.absoluteString).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2) }

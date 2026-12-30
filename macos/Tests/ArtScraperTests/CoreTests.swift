@@ -1,0 +1,199 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import ArtScraper
+
+private func fixture(_ name: String) throws -> Data {
+    try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/\(name).json"))
+}
+
+private func item(_ id: String = "1", title: String? = nil, alt: String? = nil, details: String? = nil,
+                  domain: String? = nil, link: String? = nil, width: Int = 1000) -> MediaItem {
+    MediaItem(id: FlexibleID(value: id), src: URL(string: "https://i.pinimg.com/originals/ab/\(id).jpg")!,
+              alt: alt, title: title, resolution: [width, 1000], domain: domain, link: link, details: details)
+}
+
+final class ParsingTests: XCTestCase {
+    func testSearchPagesAndBookmark() throws {
+        let first = try PinterestParsing.searchPage(fixture("search_page1"))
+        XCTAssertEqual(first.items.count, 8)
+        XCTAssertNotNil(first.bookmark)
+        XCTAssertNotNil(first.items[0].resolution)
+        XCTAssertEqual(first.items[0].source, "pinterest")
+        XCTAssertNil(try PinterestParsing.searchPage(fixture("search_page2")).bookmark, "-end- ukončí stránkování")
+    }
+
+    func testBoard() throws {
+        XCTAssertGreaterThan(try PinterestParsing.board(fixture("board_info")).pinCount, 0)
+        XCTAssertFalse(try PinterestParsing.feedPage(fixture("board_pins")).items.isEmpty)
+    }
+
+    func testVisualKeepsMetadata() throws {
+        let page = try PinterestParsing.visualPage(fixture("visual"))
+        XCTAssertEqual(page.items.count, 8)
+        XCTAssertNotNil(page.bookmark)
+        XCTAssertTrue(page.items.contains { $0.domain != nil })
+        XCTAssertTrue(page.items.contains { $0.alt != nil })
+    }
+
+    func testOneBadPinDoesNotFailPage() throws {
+        let data = Data(#"{"status":"success","data":[{"id":"1"},{"id":"2","image_medium_url":"https://i.pinimg.com/a.jpg"}]}"#.utf8)
+        XCTAssertEqual(try PinterestParsing.visualPage(data).items.map(\.id.value), ["2"])
+    }
+
+    func testChangedFormatIsAnErrorNotEmptyResult() {
+        for body in [#"{"foo":1}"#, #"{"resource_response":{"data":{"pins":[]}}}"#,
+                     #"{"resource_response":{"data":{"results":[{"type":"pin","id":"1","media":{}}]}}}"#] {
+            XCTAssertThrowsError(try PinterestParsing.searchPage(Data(body.utf8))) { error in
+                guard case PinterestError.schemaChanged = error else { return XCTFail("\(error)") }
+            }
+        }
+    }
+
+    func testInput() throws {
+        XCTAssertEqual(try SearchInput.parse("Luc Tuymans"), .query("Luc Tuymans"))
+        XCTAssertEqual(try SearchInput.parse("https://cz.pinterest.com/anna/art/"), .board(user: "anna", slug: "art", section: nil))
+        XCTAssertEqual(try SearchInput.parse("pinterest.com/anna/art/oil"), .board(user: "anna", slug: "art", section: "oil"))
+        XCTAssertEqual(try SearchInput.parse("https://www.pinterest.com/search/pins/?q=otto%20dix"), .query("otto dix"))
+        XCTAssertThrowsError(try SearchInput.parse("https://pin.it/abc"))
+        XCTAssertThrowsError(try SearchInput.parse("https://www.pinterest.com/pin/123/"))
+    }
+}
+
+final class NameMatcherTests: XCTestCase {
+    private let tuymans = NameMatcher(name: "Luc Tuymans")
+
+    private func grade(_ value: MediaItem, hits: Int = 1) -> Evidence { tuymans.evidence(for: value, queryHits: hits).grade }
+
+    func testGrades() {
+        XCTAssertEqual(grade(item(title: "Luc Tuymans, Gaskamer", domain: "tate.org.uk")), .confirmed)
+        XCTAssertEqual(grade(item(title: "Tuymans, Luc", domain: "example.com")), .probable)
+        XCTAssertEqual(grade(item(title: "Untitled", link: "https://x.com/luc-tuymans-kitchen")), .probable)
+        XCTAssertEqual(grade(item(alt: "Luc Tuyman painting")), .uncertain)
+        XCTAssertEqual(grade(item(alt: "Luc Tuymens painting")), .probable)
+        XCTAssertEqual(grade(item(title: "a kitchen")), .uncertain)
+        XCTAssertEqual(grade(item(title: "a kitchen"), hits: 3), .probable)
+    }
+
+    func testTrustedDomains() {
+        XCTAssertTrue(tuymans.isTrusted(domain: "en.wikipedia.org"))
+        XCTAssertTrue(tuymans.isTrusted(domain: "davidzwirner.com"))
+        XCTAssertTrue(tuymans.isTrusted(domain: "luctuymans.be"))
+        XCTAssertFalse(tuymans.isTrusted(domain: "google.com"))
+        XCTAssertFalse(tuymans.isTrusted(domain: "nottate.org.uk"))
+    }
+
+    func testShortSurnameDoesNotMatchFirstName() {
+        let dix = NameMatcher(name: "Otto Dix")
+        XCTAssertEqual(dix.evidence(for: item(title: "Otto Mueller")).grade, .uncertain)
+        XCTAssertEqual(dix.evidence(for: item(title: "Otto Dix portrait")).grade, .probable)
+    }
+
+    func testMuseumTextIsNotDroppedAsAI() {
+        let museum = item(title: "Luc Tuymans", details: "A work inspired by photographs, later shown as digital art", domain: "moma.org")
+        XCTAssertEqual(ResultFilters().apply([museum], matcher: tuymans).count, 1)
+        let fake = item(title: "Luc Tuymans style, Midjourney", domain: "example.com")
+        XCTAssertTrue(ResultFilters().apply([fake], matcher: tuymans).isEmpty)
+    }
+}
+
+final class FilterAndRankTests: XCTestCase {
+    func testKeywordsAndSize() {
+        let items = [item("1", title: "Portrét muže", width: 500), item("2", title: "Still life", width: 2000)]
+        var filters = ResultFilters()
+        filters.include = ResultFilters.terms("portret, landscape")
+        XCTAssertEqual(filters.apply(items, matcher: nil).map(\.id.value), ["1"])
+        filters.include = []
+        filters.minWidth = 1000
+        XCTAssertEqual(filters.apply(items, matcher: nil).map(\.id.value), ["2"])
+    }
+
+    func testRankKeepsWebResultsNearTop() {
+        let pins = (0..<20).map { item("p\($0)", title: "Luc Tuymans") }
+        let web = [item("w", title: "Luc Tuymans", domain: "tate.org.uk"), item("x", title: "Luc Tuymans")]
+        let ranked = TextSearch.rank(pinterest: pins, web: web, hits: [:], matcher: NameMatcher(name: "Luc Tuymans"))
+        XCTAssertEqual(ranked[0].id.value, "w")
+        XCTAssertLessThan(ranked.firstIndex { $0.id.value == "x" }!, 4)
+    }
+
+    func testQueries() {
+        XCTAssertEqual(TextSearch.queries(for: "Otto Dix", styles: [], isArtist: false), ["Otto Dix"])
+        XCTAssertEqual(TextSearch.queries(for: "Otto Dix", styles: ["prints"], isArtist: true).prefix(2), ["Otto Dix prints", "Otto Dix"])
+    }
+
+    func testIntersectionStaysOnSameScale() {
+        XCTAssertEqual(ImageSearch.combine([0.8, 0.8], .intersection)!, 0.8, accuracy: 0.001)
+        XCTAssertEqual(ImageSearch.combine([0.4, 1.0], .any), 0.4)
+        XCTAssertGreaterThan(ImageSearch.combine([0.4, 1.0], .intersection)!, 0.4)
+    }
+
+    func testDownloadCandidates() {
+        let pin = item("7")
+        XCTAssertEqual(Downloader.candidates(for: pin).map(\.pathExtension), ["jpg", "png"])
+        let web = MediaItem(id: FlexibleID(value: "w"), src: URL(string: "https://example.com/a/236x/b.jpg")!, source: "google")
+        XCTAssertEqual(Downloader.candidates(for: web), [web.src])
+    }
+
+    func testRows() {
+        let rows = JustifiedRows.build((0..<9).map { item("\($0)") }, width: 700, targetHeight: 200, spacing: 10)
+        XCTAssertEqual(rows.map(\.items.count), [3, 3, 3])
+        XCTAssertEqual(rows[0].height, (700 - 20) / 3, accuracy: 0.001)
+    }
+}
+
+final class ImageToolsTests: XCTestCase {
+    private func png(width: Int, height: Int) -> Data {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(CGColor(red: 0.5, green: 0.2, blue: 0.1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return ImageTools.jpeg(context.makeImage()!, maxSide: max(width, height))!
+    }
+
+    func testCropStaysInsideImage() throws {
+        let cut = try XCTUnwrap(ImageTools.queryJPEG(png(width: 400, height: 200), crop: CropRect(x: 0.9, y: -1, w: 3, h: 3)))
+        let image = try XCTUnwrap(ImageTools.orientedImage(cut, maxSide: 1200))
+        XCTAssertEqual([image.width, image.height], [40, 200])
+    }
+
+    func testBrokenDataGivesNil() {
+        XCTAssertNil(ImageTools.queryJPEG(Data("x".utf8), crop: .full))
+    }
+}
+
+/// Spouští se jen s `ARTSCRAPER_LIVE=1`.
+final class LiveTests: XCTestCase {
+    override func setUpWithError() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ARTSCRAPER_LIVE"] == "1", "živé testy vypnuté")
+    }
+
+    func testArtistSearch() async throws {
+        let start = Date()
+        let outcome = try await TextSearch.run(TextSearchRequest(text: "Luc Tuymans", limit: 300))
+        let grades = Dictionary(grouping: outcome.items, by: { $0.evidence! }).mapValues(\.count)
+        print("LIVE artist: \(outcome.items.count) za \(Int(Date().timeIntervalSince(start))) s, doložené \(grades[.confirmed] ?? 0), pravděpodobné \(grades[.probable] ?? 0), nejisté \(grades[.uncertain] ?? 0), varování \(outcome.warnings)")
+        XCTAssertGreaterThan(outcome.items.count, 150)
+    }
+
+    func testVisualSearchAndDownload() async throws {
+        let seed = try await PinterestClient.shared.search("Luc Tuymans painting").items
+        let data = await Thumbnails.data(for: seed[0].previewURL)
+        let query = try XCTUnwrap(ImageTools.queryJPEG(try XCTUnwrap(data), crop: CropRect(x: 0.1, y: 0.1, w: 0.8, h: 0.8)))
+        let start = Date()
+        let outcome = try await ImageSearch.run(ImageSearchRequest(queries: [query], limit: 250))
+        print("LIVE image: \(outcome.items.count) za \(Int(Date().timeIntervalSince(start))) s, nejbližší \(outcome.items.first?.matchScore ?? -1), se zdrojem \(outcome.items.filter { $0.domain != nil }.count), varování \(outcome.warnings)")
+        XCTAssertGreaterThan(outcome.items.count, 50)
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: "artscraper-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try await Downloader.fetch(seed[0], into: folder)
+        XCTAssertGreaterThan(try Data(contentsOf: file).count, 5000)
+    }
+
+    func testBoard() async throws {
+        let outcome = try await TextSearch.run(TextSearchRequest(text: "https://www.pinterest.com/shelleyhill1/art/", limit: 80, deduplicate: false))
+        print("LIVE board: \(outcome.items.count)")
+        XCTAssertGreaterThan(outcome.items.count, 40)
+    }
+}

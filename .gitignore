@@ -1,23 +1,7 @@
-build
-bin
-__pycache__
-*.pyc
-*.egg-info
-venv
-.venv
-*.log
-dist
-output
-.vscode
-.env
-
-# Dump directory for API requests/responses (may contain sensitive data)
-.dump/
-
-cookies.json
-test_output/
-.examples/
-*.json
-
-test.py
 .build/
+dist/
+.env
+.DS_Store
+# pozůstatky dřívější Python verze
+.venv/
+__pycache__/

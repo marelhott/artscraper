@@ -20,11 +20,7 @@ struct EagleBridge {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var added = 0
         for (index, item) in items.enumerated() {
-            let (temporary, response) = try await URLSession.shared.download(from: item.src)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
-            let ext = item.src.pathExtension.isEmpty ? "jpg" : item.src.pathExtension
-            let localFile = folder.appending(path: "reference-\(index + 1).\(ext)")
-            try FileManager.default.moveItem(at: temporary, to: localFile)
+            guard let localFile = try? await Downloader.fetch(item, into: folder, name: "reference-\(index + 1)") else { continue }
             var request = URLRequest(url: endpoint)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

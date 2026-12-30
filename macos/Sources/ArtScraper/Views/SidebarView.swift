@@ -2,400 +2,357 @@ import SwiftUI
 
 struct SidebarView: View {
     @Bindable var store: AppStore
+    @State private var isDropTargeted = false
+    @State private var filtersExpanded = false
 
     var body: some View {
         VStack(spacing: 0) {
+            Picker("Hledat podle", selection: $store.mode) {
+                ForEach(SearchMode.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .padding(14)
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    SidebarSection("Hledat podle") {
-                        Picker("Hledat podle", selection: $store.mode) {
-                            ForEach(SearchMode.allCases) { mode in Text(mode.title).tag(mode) }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .controlSize(.small)
+                VStack(alignment: .leading, spacing: 20) {
+                    switch store.mode {
+                    case .text: textSearch
+                    case .image: imageSearch
                     }
-
-                    SidebarSection(store.mode == .artist ? "Umělec" : (store.mode == .scrape ? "Zdroj" : "Obrázky")) {
-                        if store.mode == .artist {
-                            sidebarField("Jméno umělce", text: $store.artistName)
-                            FlowLayout(spacing: 5) {
-                                ForEach(store.styles, id: \.self) { style in
-                                    Button(style.capitalized) { toggleStyle(style) }
-                                        .buttonStyle(.plain)
-                                        .font(.caption)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(store.selectedStyles.contains(style) ? Color.accentColor.opacity(0.16) : ArtScraperTheme.raisedBackground, in: .capsule)
-                                }
-                            }
-                        } else if store.mode == .scrape {
-                            sidebarField("https://pinterest.com/…", text: $store.pinterestURL)
-                        } else {
-                            visualImagePicker
-                        }
-                    }
-
-                    if store.mode == .visual {
-                        SidebarSection("Oblast hledání") {
-                            compactToggle("Oříznout oblast (crop)", isOn: $store.useVisualCrop)
-                            Button("Navrhnout významné oblasti", action: store.suggestRegionsForVisualSearch)
-                                .buttonStyle(.plain).foregroundStyle(.secondary)
-                            if !store.suggestedRegions.isEmpty {
-                                FlowLayout(spacing: 5) {
-                                    ForEach(Array(store.suggestedRegions.enumerated()), id: \.offset) { index, region in
-                                        Button("Oblast \(index + 1)") { store.visualCrop = region; store.useVisualCrop = true }
-                                            .buttonStyle(.bordered).controlSize(.mini)
-                                    }
-                                }
-                            }
-                            if store.useVisualCrop, let first = store.visualImages.first {
-                                cropOverlayPreview(url: first)
-                            }
-                        }
-                        SidebarSection("Vztah referencí") {
-                            Picker("Vztah referencí", selection: $store.visualCombinationMode) {
-                                ForEach(VisualCombinationMode.allCases) { mode in Text(mode.title).tag(mode) }
-                            }
-                            .pickerStyle(.menu)
-                            Text(store.visualCombinationMode.help).font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if store.mode != .visual {
-                        SidebarSection("Zdroje") {
-                            compactToggle("Pinterest", isOn: $store.usePinterest)
-                            compactToggle("Google / web", isOn: $store.useGoogle)
-                        }
-                    }
-
-                    SidebarSection("Kvalita") {
-                        HStack {
-                            Text("Počet výsledků")
-                            Spacer()
-                            Text(store.resultLimit.formatted()).monospacedDigit().foregroundStyle(.secondary)
-                        }
-                        ElegantSlider(
-                            value: Binding(get: { Double(store.resultLimit) }, set: { store.resultLimit = Int($0) }),
-                            range: 50...2000,
-                            increment: 50,
-                            accessibilityLabel: "Počet výsledků"
-                        )
-                        if store.mode != .visual {
-                            compactToggle("Vizuální deduplikace", isOn: $store.deduplicate)
-                            Text("Odstraní podobné obrázky podle náhledů. Přesné URL duplicity odstraňujeme vždy.")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        compactToggle("Pouze vysoké rozlišení", isOn: $store.highResolutionOnly)
-                        if store.highResolutionOnly {
-                            Text("Mřížka ukáže horních 30 % obrázků podle počtu pixelů.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        if store.mode != .visual {
-                            HStack {
-                                Text("Přísnost kontroly")
-                                Spacer()
-                                Text("\(store.relevanceStrictness) %").monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            ElegantSlider(
-                                value: Binding(get: { Double(store.relevanceStrictness) }, set: { store.relevanceStrictness = Int($0) }),
-                                range: 0...100,
-                                increment: 5,
-                                accessibilityLabel: "Přísnost kontroly relevance"
-                            )
-                            Text(relevanceStrictnessDescription)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            compactToggle("Vyloučit AI / fan art", isOn: $store.excludeAI)
-                        }
-                    }
-
-                    if store.mode != .visual {
-                        SidebarSection("Klíčová slova") {
-                            sidebarField("Musí obsahovat", text: $store.includeKeywords)
-                            sidebarField("Vyloučit", text: $store.excludeKeywords)
-                        }
-                    }
-
-                    if store.mode != .visual {
-                        SidebarSection("Minimální velikost") {
-                            HStack {
-                                Text("Šířka (px)")
-                                Spacer()
-                                TextField("0", value: $store.minimumWidth, format: .number).frame(width: 80)
-                            }
-                            HStack {
-                                Text("Výška (px)")
-                                Spacer()
-                                TextField("0", value: $store.minimumHeight, format: .number).frame(width: 80)
-                            }
-                            HStack {
-                                Text("Megapixely")
-                                Spacer()
-                                TextField("0", value: $store.minimumMegapixels, format: .number).frame(width: 80)
-                            }
-                            Text("0 = bez omezení").font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-
-                    SidebarSection("Uložení") {
-                        Button(action: store.chooseOutputDirectory) {
-                            HStack(spacing: 7) {
-                                Image(systemName: "folder")
-                                Text(store.outputDirectory).lineLimit(1).truncationMode(.middle)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption2)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                    }
-
-                    Button(action: store.startSearch) {
-                        HStack(spacing: 8) {
-                            Spacer()
-                            if store.isSearching { ProgressView().controlSize(.small) }
-                            Image(systemName: "sparkle.magnifyingglass")
-                            Text(store.isSearching ? "Hledám…" : "Spustit hledání")
-                                .fontWeight(.semibold)
-                            Spacer()
-                        }
-                        .frame(height: 25)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.roundedRectangle(radius: 7))
-                    .controlSize(.large)
-                    .disabled(!store.canSearch)
-                    if store.canStopSearch {
-                        Button("Zastavit hledání", action: store.stopSearch)
-                            .buttonStyle(.bordered)
-                    }
+                    amount
+                    DisclosureGroup("Filtry", isExpanded: $filtersExpanded) { filters.padding(.top, 10) }
+                        .fontWeight(.semibold)
+                    folder
                 }
-                .font(.system(size: 12))
-                .padding(14)
+                .padding([.horizontal, .bottom], 14)
+            }
+
+            Divider()
+            actions.padding(14)
+        }
+        .font(.system(size: 12))
+        .background(ArtScraperTheme.sidebarBackground)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: drop)
+    }
+
+    // MARK: - Podle jména nebo textu
+
+    @ViewBuilder private var textSearch: some View {
+        section("Co hledat") {
+            field("Umělec, téma nebo adresa nástěnky", text: $store.query)
+                .onSubmit(store.startSearch)
+            toggle("Je to jméno autora", isOn: $store.isArtist)
+            hint(store.isArtist
+                 ? "Hledá víc variant dotazu a u každého obrazu ukáže, jak je autorství doložené."
+                 : "Hledá přesně zadaný text bez posuzování autorství.")
+            FlowLayout(spacing: 5) {
+                ForEach(store.styles, id: \.self) { style in
+                    let isOn = store.selectedStyles.contains(style)
+                    Button(style.capitalized) {
+                        if isOn { store.selectedStyles.remove(style) } else { store.selectedStyles.insert(style) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(isOn ? Color.accentColor.opacity(0.18) : ArtScraperTheme.raisedBackground, in: .capsule)
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
+                }
             }
         }
-        .background(ArtScraperTheme.sidebarBackground)
+        section("Zdroje") {
+            toggle("Pinterest", isOn: $store.usePinterest)
+            toggle("Google obrázky", isOn: $store.useGoogle)
+            if store.useGoogle && store.serpKey.isEmpty {
+                SettingsLink { Text("Doplnit klíč SerpAPI v Nastavení") }
+                    .buttonStyle(.link)
+            }
+        }
     }
 
-    private func sidebarField(_ prompt: String, text: Binding<String>) -> some View {
-        TextField(prompt, text: text)
-            .textFieldStyle(.plain)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(ArtScraperTheme.fieldBackground, in: .rect(cornerRadius: 5))
-            .overlay { RoundedRectangle(cornerRadius: 5).stroke(ArtScraperTheme.separator) }
+    // MARK: - Podle obrázku
+
+    @ViewBuilder private var imageSearch: some View {
+        section("Předlohy") {
+            Button(action: store.addVisualImages) {
+                Label(store.references.isEmpty ? "Vybrat obrázky" : "Přidat další", systemImage: "photo.badge.plus")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, store.references.isEmpty ? 26 : 8)
+                    .background(isDropTargeted ? Color.accentColor.opacity(0.14) : ArtScraperTheme.fieldBackground, in: .rect(cornerRadius: 7))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(isDropTargeted ? Color.accentColor : ArtScraperTheme.separator, style: .init(lineWidth: 1, dash: [3, 3]))
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if store.references.isEmpty {
+                hint("Nebo sem obrázky přetáhněte. U každého si pak můžete označit výřez.")
+            } else {
+                referenceStrip
+            }
+        }
+
+        if let reference = store.activeReference {
+            section("Výřez") {
+                CropEditor(reference: reference) { store.setCrop($0, for: reference.id) }
+                    .id(reference.id)
+                HStack {
+                    Button("Navrhnout", action: store.suggestRegions)
+                    Spacer()
+                    Button("Celý obrázek") { store.setCrop(.full, for: reference.id) }
+                        .disabled(reference.crop == .full)
+                }
+                .controlSize(.small)
+                if store.suggestedRegions.count > 1 {
+                    FlowLayout(spacing: 5) {
+                        ForEach(Array(store.suggestedRegions.enumerated()), id: \.offset) { index, region in
+                            Button("Oblast \(index + 1)") { store.setCrop(region, for: reference.id) }
+                                .controlSize(.mini)
+                        }
+                    }
+                }
+                hint("Tažením myší označíte, co se má hledat.")
+            }
+        }
+
+        section("Blízkost") {
+            Slider(value: $store.looseness, in: 0...1) { Text("Blízkost") }
+                minimumValueLabel: { Text("Těsná").font(.caption2) }
+                maximumValueLabel: { Text("Volná").font(.caption2) }
+                .labelsHidden()
+            if store.references.count > 1 {
+                Picker("Více předloh", selection: $store.visualCombinationMode) {
+                    ForEach(VisualCombinationMode.allCases) { Text($0.title).tag($0) }
+                }
+                hint(store.visualCombinationMode.help)
+            }
+        }
     }
 
-    private func compactToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+    private var referenceStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            FlowLayout(spacing: 6) {
+                ForEach(store.references) { reference in
+                    let isActive = store.activeReference?.id == reference.id
+                    Button { store.selectReference(reference.id) } label: {
+                        AsyncImage(url: reference.url) { $0.resizable().scaledToFill() } placeholder: { Color.gray.opacity(0.2) }
+                            .frame(width: 52, height: 52)
+                            .clipShape(.rect(cornerRadius: 5))
+                            .overlay { RoundedRectangle(cornerRadius: 5).stroke(isActive ? Color.accentColor : ArtScraperTheme.separator, lineWidth: isActive ? 2 : 1) }
+                            .overlay(alignment: .bottomTrailing) {
+                                if reference.crop != .full {
+                                    Image(systemName: "crop").font(.system(size: 9)).padding(2).background(.regularMaterial, in: .circle)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .help(reference.url.lastPathComponent)
+                    .accessibilityLabel("Předloha \(reference.url.lastPathComponent)")
+                    .contextMenu { Button("Odebrat") { store.removeReference(reference.id) } }
+                }
+            }
+            HStack {
+                if let active = store.activeReference {
+                    Button("Odebrat vybranou") { store.removeReference(active.id) }
+                }
+                Spacer()
+                Button("Odebrat vše", action: store.clearReferences)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    // MARK: - Společné
+
+    private var amount: some View {
+        section("Počet výsledků") {
+            HStack(spacing: 10) {
+                ElegantSlider(
+                    value: Binding(get: { Double(store.resultLimit) }, set: { store.resultLimit = Int($0) }),
+                    range: 50...2000, increment: 50, accessibilityLabel: "Počet výsledků")
+                Text(store.resultLimit.formatted()).monospacedDigit().foregroundStyle(.secondary).frame(width: 42, alignment: .trailing)
+            }
+        }
+    }
+
+    private var filters: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            toggle("Vyloučit AI a kopie", isOn: $store.excludeAI)
+            if store.mode == .text {
+                toggle("Sloučit stejné obrázky", isOn: $store.deduplicate)
+            }
+            toggle("Jen nejvyšší rozlišení (30 %)", isOn: $store.highResolutionOnly)
+            field("Musí obsahovat (čárkami)", text: $store.includeKeywords)
+            field("Nesmí obsahovat", text: $store.excludeKeywords)
+            number("Min. šířka (px)", value: $store.minimumWidth)
+            number("Min. výška (px)", value: $store.minimumHeight)
+            HStack {
+                Text("Min. megapixely")
+                Spacer()
+                TextField("0", value: $store.minimumMegapixels, format: .number).frame(width: 74)
+            }
+            hint("0 znamená bez omezení. Rozměry, slova a AI se použijí při dalším hledání.")
+        }
+        .fontWeight(.regular)
+    }
+
+    private var folder: some View {
+        section("Ukládat do") {
+            Button(action: store.chooseOutputDirectory) {
+                Label(store.outputDirectory, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var actions: some View {
+        Group {
+            if store.canStopSearch {
+                Button(action: store.stopSearch) { Text("Zastavit hledání").frame(maxWidth: .infinity) }
+                    .keyboardShortcut(".", modifiers: .command)
+            } else {
+                Button(action: store.startSearch) { Text("Spustit hledání").fontWeight(.semibold).frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.canSearch)
+            }
+        }
+        .controlSize(.large)
+    }
+
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).fontWeight(.semibold)
+            content()
+        }
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func field(_ prompt: String, text: Binding<String>) -> some View {
+        TextField(prompt, text: text).textFieldStyle(.roundedBorder)
+    }
+
+    private func number(_ title: String, value: Binding<Int>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            TextField("0", value: value, format: .number).frame(width: 74)
+        }
+    }
+
+    private func toggle(_ title: String, isOn: Binding<Bool>) -> some View {
         HStack {
             Text(title)
             Spacer()
             Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.mini)
         }
-        .frame(height: 21)
     }
 
-    private func toggleStyle(_ style: String) {
-        if store.selectedStyles.contains(style) { store.selectedStyles.remove(style) }
-        else { store.selectedStyles.insert(style) }
-    }
-
-    private var relevanceStrictnessDescription: String {
-        switch store.relevanceStrictness {
-        case 0..<35:
-            "Volné: důvěřuje hlavně pořadí Pinterestu; může pustit i šum."
-        case 35..<75:
-            "Vyvážené: upřednostní shody se jménem autora, ale neztratí většinu obrazů."
-        default:
-            "Přísné: ponechá jen položky se silnou textovou nebo zdrojovou stopou."
-        }
-    }
-
-    // MARK: - Visual: drop-zone pro více obrázků
-
-    @State private var isDropTargeted = false
-    /// Dočasný crop rect během tažení (drag) — final uložen do store.visualCrop.
-    @State private var pendingCropRect = CGRect.zero
-
-    @ViewBuilder private var visualImagePicker: some View {
-        // Drop-zone tlačítko
-        Button(action: store.addVisualImages) {
-            VStack(spacing: 6) {
-                Image(systemName: "photo.badge.plus")
-                    .font(.system(size: 18))
-                Text(store.visualImages.isEmpty ? "Přidat obrázky" : "Přidat další")
-                    .font(.system(size: 11))
-                Text("Nebo sem přetáhněte soubory").font(.system(size: 9)).foregroundStyle(.tertiary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(isDropTargeted ? Color.accentColor.opacity(0.14) : ArtScraperTheme.fieldBackground)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(
-                        isDropTargeted ? Color.accentColor : ArtScraperTheme.separator,
-                        style: .init(lineWidth: 1, dash: [3, 3])
-                    )
-            }
-        }
-        .buttonStyle(.plain)
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            let collected = CollectableURLs()
-            let group = DispatchGroup()
-            for provider in providers {
-                group.enter()
-                _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
-                    if let url = object as? URL { collected.append(url) }
-                    group.leave()
+    private func drop(_ providers: [NSItemProvider]) -> Bool {
+        for provider in providers {
+            _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                guard let url = object as? URL else { return }
+                Task { @MainActor in
+                    store.addVisualImageURLs([url])
+                    if !store.references.isEmpty { store.mode = .image }
                 }
             }
-            group.notify(queue: .main) {
-                store.addVisualImageURLs(collected.values)
-            }
-            return true
         }
-
-        // Seznam miniatur vybraných obrázků
-        if !store.visualImages.isEmpty {
-            VStack(spacing: 6) {
-                ForEach(store.visualImages, id: \.self) { url in
-                    HStack(spacing: 8) {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .success(let img): img.resizable().scaledToFill()
-                            default: Color.gray.opacity(0.2).overlay(Image(systemName: "photo").foregroundStyle(.secondary))
-                            }
-                        }
-                        .frame(width: 30, height: 30)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-
-                        Text(url.lastPathComponent).lineLimit(1).font(.system(size: 10))
-                        Spacer()
-                        Button { store.removeVisualImage(url) } label: {
-                            Image(systemName: "minus.circle.fill").foregroundStyle(.red)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Odebrat")
-                    }
-                }
-                Button("Vyčistit") { store.clearVisualImages() }
-                    .font(.system(size: 10))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    /// Náhled prvního obrázku s drag-to-crop výběrem (port z eagle clonu).
-    @ViewBuilder
-    private func cropOverlayPreview(url: URL) -> some View {
-        AsyncImage(url: url) { phase in
-            switch phase {
-            case .success(let img):
-                img.resizable().scaledToFit()
-            default:
-                Color.gray.opacity(0.15).overlay(ProgressView())
-            }
-        }
-        .frame(maxHeight: 130)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
-        .overlay {
-            GeometryReader { geo in
-                // Zvýraznění aktuálního crop rect
-                Rectangle()
-                    .stroke(Color.accentColor, lineWidth: 2)
-                    .background(Color.accentColor.opacity(0.15))
-                    .frame(
-                        width: store.visualCrop.w * geo.size.width,
-                        height: store.visualCrop.h * geo.size.height
-                    )
-                    .position(
-                        x: store.visualCrop.x * geo.size.width + (store.visualCrop.w * geo.size.width) / 2,
-                        y: store.visualCrop.y * geo.size.height + (store.visualCrop.h * geo.size.height) / 2
-                    )
-            }
-        }
-        .overlay {
-            GeometryReader { geo in
-                Color.clear.contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 4)
-                            .onChanged { value in
-                                let start = value.startLocation
-                                let end = value.location
-                                pendingCropRect = CGRect(
-                                    x: min(start.x, end.x) / geo.size.width,
-                                    y: min(start.y, end.y) / geo.size.height,
-                                    width: abs(end.x - start.x) / geo.size.width,
-                                    height: abs(end.y - start.y) / geo.size.height
-                                )
-                            }
-                            .onEnded { _ in
-                                store.visualCrop = CropRect(
-                                    x: max(0, pendingCropRect.origin.x),
-                                    y: max(0, pendingCropRect.origin.y),
-                                    w: min(1, max(0.05, pendingCropRect.width)),
-                                    h: min(1, max(0.05, pendingCropRect.height))
-                                )
-                            }
-                    )
-            }
-        }
-        Button("Resetovat oříznutí") {
-            store.visualCrop = .full
-            pendingCropRect = .zero
-        }
-        .font(.system(size: 10))
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        return true
     }
 }
 
-private struct SidebarSection<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
-
-    init(_ title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
+/// Náhled předlohy s výřezem taženým myší. Souřadnice jsou vždy uvnitř obrázku.
+private struct CropEditor: View {
+    let reference: VisualReference
+    let onChange: (CropRect) -> Void
+    @State private var image: NSImage?
+    @State private var draft: CropRect?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.45)
-                .foregroundStyle(.tertiary)
-            content
+        Group {
+            if let image, image.size.width > 0 {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(image.size.width / image.size.height, contentMode: .fit)
+                    .overlay { GeometryReader(content: overlay) }
+                    .frame(maxWidth: .infinity, maxHeight: 220)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+            }
         }
+        .task {
+            // Stejná orientace, jaká se pošle do hledání.
+            guard let data = try? Data(contentsOf: reference.url),
+                  let cg = ImageTools.orientedImage(data, maxSide: 700) else { return }
+            image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        }
+    }
+
+    private func overlay(_ geometry: GeometryProxy) -> some View {
+        let size = geometry.size
+        let crop = draft ?? reference.crop
+        let rect = CGRect(x: crop.x * size.width, y: crop.y * size.height, width: crop.w * size.width, height: crop.h * size.height)
+        return ZStack {
+            if crop != .full {
+                Path { path in
+                    path.addRect(CGRect(origin: .zero, size: size))
+                    path.addRect(rect)
+                }
+                .fill(.black.opacity(0.5), style: FillStyle(eoFill: true))
+                Rectangle().stroke(.white, lineWidth: 1.5).frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY)
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { value in
+                    func unit(_ v: CGFloat, _ length: CGFloat) -> Double { Double(min(max(v / max(1, length), 0), 1)) }
+                    let x0 = unit(value.startLocation.x, size.width), y0 = unit(value.startLocation.y, size.height)
+                    let x1 = unit(value.location.x, size.width), y1 = unit(value.location.y, size.height)
+                    draft = CropRect(x: min(x0, x1), y: min(y0, y1), w: abs(x1 - x0), h: abs(y1 - y0))
+                }
+                .onEnded { _ in
+                    if let draft { onChange(draft.clamped) }
+                    draft = nil
+                }
+        )
+        .accessibilityLabel("Výřez předlohy, tažením vyberte oblast")
     }
 }
 
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        layout(proposal: proposal, subviews: subviews).size
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let result = layout(proposal: .init(width: bounds.width, height: proposal.height), subviews: subviews)
-        for (index, point) in result.points.enumerated() { subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified) }
-    }
-    private func layout(proposal: ProposedViewSize, subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
-        let width = proposal.width ?? 300; var x: CGFloat = 0; var y: CGFloat = 0; var rowHeight: CGFloat = 0; var points: [CGPoint] = []
-        for view in subviews { let size = view.sizeThatFits(.unspecified); if x + size.width > width, x > 0 { x = 0; y += rowHeight + spacing; rowHeight = 0 }; points.append(.init(x: x, y: y)); x += size.width + spacing; rowHeight = max(rowHeight, size.height) }
-        return (.init(width: width, height: y + rowHeight), points)
-    }
-}
 
-/// Thread-safe kolekce URL z drag&drop completion handlerů (mohou přijít z různých vláken).
-private final class CollectableURLs: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [URL] = []
-    func append(_ url: URL) { lock.lock(); defer { lock.unlock() }; storage.append(url) }
-    var values: [URL] { lock.lock(); defer { lock.unlock() }; return storage }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? 260, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (index, point) in arrange(width: bounds.width, subviews: subviews).points.enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        var points: [CGPoint] = []
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x + size.width > width, x > 0 {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            points.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (CGSize(width: width, height: y + rowHeight), points)
+    }
 }

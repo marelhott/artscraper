@@ -25,7 +25,7 @@ struct ArtScraperApp: App {
 
         Settings {
             SettingsView(store: store)
-                .frame(width: 520, height: 260)
+                .frame(width: 520, height: 430)
         }
     }
 }

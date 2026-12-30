@@ -41,8 +41,6 @@ final class PinterestLoginWindowController: NSObject {
             return
         }
 
-        let authStore = PinterestAuthStore.shared
-
         // Konfigurace WebView — persistentní store (cookies přežijí restart appky).
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore.default()
@@ -96,8 +94,6 @@ final class PinterestLoginWindowController: NSObject {
         if let url = URL(string: "https://www.pinterest.com/login/") {
             webView.load(URLRequest(url: url))
         }
-
-        _ = authStore  // reference (lhostejné)
     }
 
     /// Zavře vše (login + popupy).
@@ -113,14 +109,17 @@ final class PinterestLoginWindowController: NSObject {
         guard let urlStr = url?.absoluteString else { return }
         let isLoginPage = urlStr.contains("/login") || urlStr.contains("/signup")
             || urlStr.contains("/business") || urlStr.contains("/account-chooser")
-        let isPinterest = urlStr.contains("pinterest.com")
+        let isPinterest = url?.host?.hasSuffix("pinterest.com") == true
         // Úspěch = jsme zpět na pinterest.com mimo login-related stránky.
         if isPinterest && !isLoginPage && !firedSuccess {
-            firedSuccess = true
             // Počkat, ať se session cookies uloží do WKWebsiteDataStore.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 guard let self else { return }
                 Task { @MainActor in
+                    await PinterestAuthStore.shared.checkLoginStatus()
+                    // Domovská stránka bez účtu není úspěšné přihlášení.
+                    guard PinterestAuthStore.shared.isLoggedIn, !self.firedSuccess else { return }
+                    self.firedSuccess = true
                     await PinterestAuthStore.shared.onLoginSuccess()
                     self.close()
                 }
@@ -182,6 +181,7 @@ extension PinterestLoginWindowController: NSWindowDelegate {
             self.loginWindow = nil
             self.loginWebView = nil
             firedSuccess = false
+            PinterestAuthStore.shared.isLoginSheetPresented = false
         }
         popupWindows.removeAll { ($0) === (notification.object as? NSWindow) }
     }

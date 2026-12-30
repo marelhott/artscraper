@@ -21,10 +21,4 @@ final class SearchModelsTests: XCTestCase {
         XCTAssertEqual(item.src.absoluteString, "https://i.pinimg.com/originals/a/b/test.jpg")
     }
 
-    func testSearchProgressEventDecodes() throws {
-        let data = Data(#"{"type":"progress","pct":42,"found":120}"#.utf8)
-        let event = try JSONDecoder().decode(StreamEvent.self, from: data)
-        XCTAssertEqual(event.pct, 42)
-        XCTAssertEqual(event.found, 120)
-    }
 }
