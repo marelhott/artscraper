@@ -140,7 +140,7 @@ struct ResultsView: View {
 
     private var hiddenBar: some View {
         HStack(spacing: 8) {
-            Text("Asistent skryl \(store.hidden.count) obrazů: \(Set(store.hidden.values).filter { !$0.isEmpty }.sorted().joined(separator: ", "))")
+            Text("Skryto asistentem: \(store.hidden.count). \(Set(store.hidden.values).filter { !$0.isEmpty }.sorted().joined(separator: ", "))")
                 .lineLimit(2)
             Spacer()
             Button("Zobrazit", action: store.showHidden).buttonStyle(StudioButtonStyle())
