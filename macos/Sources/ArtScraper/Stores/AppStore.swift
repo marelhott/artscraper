@@ -203,6 +203,8 @@ final class AppStore {
             selectedIDs = []
             resetResearch()
             originFilter = .all
+            // Atlas pro nové výsledky ještě neexistuje; ukázat je rovnou.
+            if displayMode == .atlas { displayMode = .grid }
         }
 
         searchTask = Task {
