@@ -9,7 +9,7 @@ APP_BUNDLE="$ROOT_DIR/dist/$APP_NAME.app"
 
 if [[ "$MODE" != "--build" ]]; then pkill -x "$APP_NAME" >/dev/null 2>&1 || true; fi
 # Klasický sestavovací systém: nový neunese dvojtečku v cestě (Obrazky:art).
-BUILD=(swift build --package-path "$ROOT_DIR" --build-system native)
+BUILD=(swift build --package-path "$ROOT_DIR" --build-system native -c release)
 "${BUILD[@]}"
 BUILD_BINARY="$("${BUILD[@]}" --show-bin-path)/$APP_NAME"
 rm -rf "$APP_BUNDLE"

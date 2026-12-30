@@ -93,6 +93,21 @@ struct PromptBar: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Předloha \(reference.url.lastPathComponent)")
                     .contextMenu { Button("Odebrat") { store.removeReference(reference.id) } }
+                    .overlay(alignment: .topTrailing) {
+                        Button { store.removeReference(reference.id) } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 18, height: 18)
+                                .background(.black.opacity(0.72), in: .circle)
+                                .overlay { Circle().strokeBorder(.white.opacity(0.85)) }
+                                .padding(3)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Odebrat obrázek")
+                        .accessibilityLabel("Odebrat předlohu \(reference.url.lastPathComponent)")
+                    }
                 }
             }
         }
