@@ -6,32 +6,31 @@ struct ContentView: View {
     @State private var visualAuth = PinterestAuthStore.shared
     @AppStorage("appearanceMode") private var appearanceMode = "light"
 
+    @AppStorage("showSidebar") private var showSidebar = true
+    @AppStorage("showSettingsPanel") private var showPanel = true
+
     private var usesDarkAppearance: Bool { appearanceMode == "dark" }
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView(store: store)
-                .navigationSplitViewColumnWidth(min: 230, ideal: 250, max: 300)
-        } detail: {
-            ResultsView(store: store)
-        }
-        .navigationTitle("ArtScraper")
-        .toolbar(removing: .sidebarToggle)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    appearanceMode = usesDarkAppearance ? "light" : "dark"
-                } label: {
-                    Image(systemName: usesDarkAppearance ? "sun.max.fill" : "moon.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(usesDarkAppearance ? "Přepnout na světlý režim" : "Přepnout na tmavý režim")
-                .help(usesDarkAppearance ? "Přepnout na světlý režim" : "Přepnout na tmavý režim")
+        HStack(spacing: 0) {
+            if showSidebar {
+                NavSidebar(store: store, isVisible: $showSidebar)
+                Rectangle().fill(Studio.outlineFaint).frame(width: 1)
+            }
+            VStack(spacing: 0) {
+                ResultsView(store: store, showSidebar: $showSidebar, showPanel: $showPanel)
+                PromptBar(store: store)
+            }
+            .background(Studio.surface)
+            if showPanel {
+                Rectangle().fill(Studio.outlineFaint).frame(width: 1)
+                SettingsPanel(store: store, isVisible: $showPanel)
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
+        .foregroundStyle(Studio.text)
         .preferredColorScheme(usesDarkAppearance ? .dark : .light)
-        .tint(.blue)
+        .tint(Studio.text)
         .onAppear { applyAppearance() }
         .onChange(of: appearanceMode) { _, _ in applyAppearance() }
         .sheet(item: $store.selectedPreview) { item in

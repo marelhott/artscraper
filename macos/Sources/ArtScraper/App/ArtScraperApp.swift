@@ -9,9 +9,10 @@ struct ArtScraperApp: App {
     var body: some Scene {
         WindowGroup("ArtScraper", id: "main") {
             ContentView(store: store)
-                .frame(minWidth: 980, minHeight: 680)
+                .frame(minWidth: 1040, minHeight: 680)
         }
-        .defaultSize(width: 1280, height: 820)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1360, height: 860)
         .commands {
             CommandGroup(after: .newItem) {
                 Button("Spustit hledání") { store.startSearch() }
