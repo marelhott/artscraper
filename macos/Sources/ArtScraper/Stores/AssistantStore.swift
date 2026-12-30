@@ -16,6 +16,7 @@ struct ToolOutput: Sendable {
 @MainActor protocol AssistantHost: AnyObject {
     var assistantContext: String { get }
     func perform(_ call: OpenRouter.ToolCall) async -> ToolOutput
+    func cancelAssistantWork()
 }
 
 @MainActor @Observable
@@ -73,12 +74,15 @@ final class AssistantStore {
     }
 
     func stop() {
+        guard isBusy, task?.isCancelled == false else { return }
         task?.cancel()
+        host?.cancelAssistantWork()
         messages.append(ChatMessage(role: .action, text: "Zastaveno"))
     }
 
     func clear() {
         task?.cancel()
+        host?.cancelAssistantWork()
         messages = []
         history = []
         cost = 0
@@ -120,7 +124,8 @@ final class AssistantStore {
         history = history.map { data in
             guard let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let parts = message["content"] as? [[String: Any]], parts.contains(where: { $0["type"] as? String == "image_url" }) else { return data }
-            return Self.encode(["role": "user", "content": "[dřívější náhledy vynechány]"])
+            // Popisky s čísly zůstávají, ať model ví, co které číslo je.
+            return Self.encode(["role": "user", "content": parts.filter { $0["type"] as? String == "text" }])
         }
     }
 

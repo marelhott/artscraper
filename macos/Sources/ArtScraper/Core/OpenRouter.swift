@@ -111,7 +111,7 @@ enum AssistantTools {
                 "evidence": ["type": "string", "enum": EvidenceFilter.allCases.map(\.rawValue)],
             ]),
             tool("look_at_results", "Ukáže ti náhledy a údaje zobrazených výsledků.", [
-                "start": ["type": "integer", "description": "Od kolikátého zobrazeného výsledku, od 1"],
+                "start": ["type": "integer", "description": "Jen když chceš konkrétní pozici od 1; jinak vynech a dostaneš další neprohlédnuté"],
                 "count": ["type": "integer", "description": "Kolik, nejvýš 24"],
             ]),
             tool("hide_results", "Skryje obrazy podle čísel z look_at_results.", [
@@ -124,9 +124,9 @@ enum AssistantTools {
     }
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: Any], required: [String] = []) -> [String: Any] {
-        ["type": "function", "function": [
-            "name": name, "description": description,
-            "parameters": ["type": "object", "properties": properties, "required": required],
-        ]]
+        var function: [String: Any] = ["name": name, "description": description]
+        // Nástroj bez parametrů je posílá vynechané; prázdný objekt některé modely odmítají.
+        if !properties.isEmpty { function["parameters"] = ["type": "object", "properties": properties, "required": required] }
+        return ["type": "function", "function": function]
     }
 }

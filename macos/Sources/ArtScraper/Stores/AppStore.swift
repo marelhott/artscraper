@@ -50,6 +50,10 @@ final class AppStore {
     private(set) var hidden: [FlexibleID: String] = [:] { didSet { refreshResults() } }
     /// Stálé číslo obrazu pro rozhovor s asistentem.
     private var numbers: [FlexibleID: Int] = [:]
+    /// Co už asistent viděl.
+    var seenByAssistant: Set<FlexibleID> = []
+    /// Hledání spustil asistent, takže ho jeho Stop smí zrušit.
+    var assistantStartedSearch = false
     /// Kolik originálů ještě čeká na zjištění rozměrů.
     private(set) var checkingSizes = 0
     private var probeTask: Task<Void, Never>?
@@ -85,7 +89,7 @@ final class AppStore {
     private var history: [Snapshot] = []
     private var searchTask: Task<Void, Never>?
     /// Číslo běhu; opožděný výsledek zrušeného hledání se zahodí.
-    private var generation = 0
+    private(set) var generation = 0
 
     let styles = ["paintings", "drawings", "illustrations", "portraits", "sketches", "sculptures", "prints"]
     private let eagleBridge = EagleBridge()
@@ -207,7 +211,6 @@ final class AppStore {
             allResults = []
             selectedIDs = []
             hidden = [:]
-            numbers = [:]
             resetResearch()
             originFilter = .all
             // Atlas pro nové výsledky ještě neexistuje; ukázat je rovnou.
@@ -313,6 +316,9 @@ final class AppStore {
 
     // MARK: - Asistent
 
+    /// Jen pro testy: naplní výsledky bez hledání.
+    func loadForTesting(_ items: [MediaItem]) { allResults = items }
+
     func waitForSearch() async { await searchTask?.value }
 
     func number(for id: FlexibleID) -> Int {
@@ -370,7 +376,6 @@ final class AppStore {
         references = snapshot.references
         originFilter = .all
         hidden = [:]
-        numbers = [:]
         allResults = snapshot.results
         selectedIDs = snapshot.selected.intersection(Set(results.map(\.id)))
         warnings = []

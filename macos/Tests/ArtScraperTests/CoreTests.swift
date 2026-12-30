@@ -267,6 +267,7 @@ private final class Script: @unchecked Sendable {
 @MainActor private final class FakeHost: AssistantHost {
     var assistantContext = "test"
     var calls: [OpenRouter.ToolCall] = []
+    func cancelAssistantWork() {}
     func perform(_ call: OpenRouter.ToolCall) async -> ToolOutput {
         calls.append(call)
         return ToolOutput(text: "ok", images: [("#1 obraz", Data([1, 2, 3]))])
@@ -305,5 +306,72 @@ private final class Script: @unchecked Sendable {
         assistant.send("b")
         await assistant.waitUntilIdle()
         XCTAssertEqual((script.bodies[1]["messages"] as! [[String: Any]]).count, 2)
+    }
+}
+
+@MainActor final class AssistantToolTests: XCTestCase {
+    private func call(_ name: String, _ json: String = "{}") -> OpenRouter.ToolCall {
+        OpenRouter.ToolCall(id: "c", name: name, arguments: Data(json.utf8))
+    }
+
+    private func store() -> AppStore {
+        let store = AppStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let items = (1...30).map { index in
+            var value = item("\(index)")
+            value.resolution = index <= 20 ? [3000, 2000] : [600, 400]
+            value.sizeVerified = true
+            return value
+        }
+        store.loadForTesting(items)
+        return store
+    }
+
+    private func numbers(_ output: ToolOutput) -> [Int] {
+        output.images.compactMap { Int($0.label.dropFirst().prefix { $0.isNumber }) }
+    }
+
+    func testFiltersHideSelectAndRestore() async {
+        let store = store()
+        _ = await store.perform(call("set_filters", #"{"min_megapixels":2}"#))
+        XCTAssertEqual(store.results.count, 20)
+        _ = await store.perform(call("set_filters", #"{"min_megapixels":0}"#))
+        for position in 1...30 { _ = store.number(for: store.results[position - 1].id) }
+        _ = await store.perform(call("hide_results", #"{"numbers":[1,2,99],"reason":"foto"}"#))
+        XCTAssertEqual(store.results.count, 28)
+        let selected = await store.perform(call("select_results", #"{"numbers":[1,3]}"#))
+        XCTAssertEqual(store.selectedIDs.map(\.value), ["3"])
+        XCTAssertTrue(selected.text.contains("není"))
+        _ = await store.perform(call("show_hidden"))
+        XCTAssertEqual(store.results.count, 30)
+    }
+
+    /// Po skrytí z první stránky se při dalším prohlížení nic nepřeskočí.
+    func testLookingContinuesAfterHiding() async {
+        let store = store()
+        _ = await store.perform(call("look_at_results", #"{"count":10}"#))
+        XCTAssertEqual(store.seenByAssistant.count, 10)
+        for position in 1...5 { _ = store.number(for: store.results[position - 1].id) }
+        _ = await store.perform(call("hide_results", #"{"numbers":[1,2,3,4,5],"reason":"x"}"#))
+        _ = await store.perform(call("look_at_results", #"{"count":24}"#))
+        XCTAssertEqual(store.seenByAssistant.count, 30)
+    }
+
+    func testSearchWithoutSourcesSaysSo() async {
+        let store = store()
+        store.usePinterest = false
+        store.useGoogle = false
+        let output = await store.perform(call("search", #"{"query":"x"}"#))
+        XCTAssertFalse(output.text.contains("Hotovo"), output.text)
+    }
+
+    func testLiveSearchAndLook() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ARTSCRAPER_LIVE"] == "1", "živé testy vypnuté")
+        let store = AppStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        store.resultLimit = 30
+        let found = await store.perform(call("search", #"{"query":"Luc Tuymans","is_artist":true,"styles":["paintings"]}"#))
+        XCTAssertTrue(found.text.contains("Hotovo"), found.text)
+        let looked = await store.perform(call("look_at_results", #"{"count":6}"#))
+        print("LIVE assistant: \(found.text) | náhledů \(looked.images.count) | \(numbers(looked))")
+        XCTAssertGreaterThan(looked.images.count, 3)
     }
 }

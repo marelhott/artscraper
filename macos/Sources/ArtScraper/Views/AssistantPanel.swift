@@ -77,11 +77,14 @@ struct AssistantPanel: View {
                     if assistant.messages.isEmpty {
                         hint("Zeptejte se na nalezené obrazy, nebo řekněte, co hledat a co vyřadit.")
                         ForEach(suggestions, id: \.self) { text in
-                            Button(text) { assistant.send(text) }
-                                .buttonStyle(.plain)
-                                .multilineTextAlignment(.leading)
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(Studio.container, in: .rect(cornerRadius: Studio.radius))
+                            Button { assistant.send(text) } label: {
+                                Text(text)
+                                    .multilineTextAlignment(.leading)
+                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .background(Studio.container, in: .rect(cornerRadius: Studio.radius))
+                                    .contentShape(.rect(cornerRadius: Studio.radius))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     ForEach(assistant.messages) { bubble($0).id($0.id) }

@@ -5,11 +5,15 @@ struct PromptBar: View {
     @Bindable var store: AppStore
     @State private var isDropTargeted = false
 
+    @FocusState private var queryFocused: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if store.mode == .text {
                 TextField("Umělec, téma nebo adresa nástěnky", text: $store.query)
                     .accessibilityLabel("Hledaný výraz")
+                    .focused($queryFocused)
+                    .task { try? await Task.sleep(for: .milliseconds(300)); queryFocused = true }
                     .textFieldStyle(.plain)
                     .font(Studio.body)
                     .onSubmit(store.startSearch)

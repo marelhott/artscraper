@@ -21,8 +21,12 @@ extension AppStore: AssistantHost {
             isArtist = arguments["is_artist"] as? Bool ?? isArtist
             selectedStyles = Set(arguments["styles"] as? [String] ?? [])
             if let web = arguments["use_web"] as? Bool { useGoogle = web }
+            let before = generation
             startSearch()
-            await waitForSearch()
+            guard generation != before else {
+                return ToolOutput(text: "Hledání se nespustilo. \(errorMessage ?? "Zkontroluj, že je zapnutý aspoň jeden zdroj.")")
+            }
+            await waitForAssistantSearch()
             let grades = Evidence.allSummary(results)
             return ToolOutput(text: "Hotovo: \(results.count) výsledků\(grades). \(errorMessage ?? warnings.joined(separator: " "))")
         case "set_filters":
@@ -37,35 +41,64 @@ extension AppStore: AssistantHost {
             let pending = checkingSizes > 0 ? " Rozměry \(checkingSizes) obrazů se ještě zjišťují." : ""
             return ToolOutput(text: "Zobrazeno \(results.count) z \(allResults.count).\(pending)")
         case "look_at_results":
-            return await look(start: (arguments["start"] as? NSNumber)?.intValue ?? 1,
+            return await look(start: (arguments["start"] as? NSNumber)?.intValue,
                               count: (arguments["count"] as? NSNumber)?.intValue ?? 24)
         case "hide_results":
-            let ids = numbers.compactMap(id(for:))
+            let ids = current(numbers)
             hide(ids, reason: arguments["reason"] as? String ?? "")
-            return ToolOutput(text: "Skryto \(ids.count). Zobrazeno \(results.count).")
+            return ToolOutput(text: "Skryto \(ids.count)\(missing(numbers, ids)). Zobrazeno \(results.count), neprohlédnutých \(unseenCount).")
         case "select_results":
-            let ids = Set(numbers.compactMap(id(for:))).intersection(Set(results.map(\.id)))
-            selectedIDs = ids
-            return ToolOutput(text: "Označeno \(ids.count).")
+            let ids = current(numbers)
+            selectedIDs = Set(ids)
+            return ToolOutput(text: "Označeno \(ids.count)\(missing(numbers, ids)).")
         case "show_hidden":
             showHidden()
             return ToolOutput(text: "Zobrazeno \(results.count).")
         case "find_similar":
-            let ids = Set(numbers.compactMap(id(for:)).prefix(8))
+            let ids = Set(current(numbers).prefix(8))
             guard !ids.isEmpty, !isSearching else { return ToolOutput(text: "Není z čeho hledat.") }
             selectedIDs = ids
             findSimilarToSelected()
-            await waitForSearch()
+            await waitForAssistantSearch()
             return ToolOutput(text: "Po hledání podobných je zobrazeno \(results.count) obrazů; nové jsou označené jako podobné.")
         default:
             return ToolOutput(text: "Neznámý nástroj.")
         }
     }
 
-    private func look(start: Int, count: Int) async -> ToolOutput {
-        let first = max(0, start - 1)
-        guard first < results.count else { return ToolOutput(text: "Zobrazených výsledků je jen \(results.count).") }
-        let page = Array(results[first..<min(results.count, first + min(max(count, 1), 24))])
+    private var unseenCount: Int { results.filter { !seenByAssistant.contains($0.id) }.count }
+
+    /// Jen obrazy, které jsou právě vidět; čísla z dřívějšího hledání neplatí.
+    private func current(_ numbers: [Int]) -> [FlexibleID] {
+        let shown = Set(results.map(\.id))
+        return numbers.compactMap(id(for:)).filter(shown.contains)
+    }
+
+    private func missing(_ numbers: [Int], _ ids: [FlexibleID]) -> String {
+        numbers.count == ids.count ? "" : " (\(numbers.count - ids.count) čísel mezi zobrazenými není)"
+    }
+
+    private func waitForAssistantSearch() async {
+        assistantStartedSearch = true
+        await waitForSearch()
+        assistantStartedSearch = false
+    }
+
+    func cancelAssistantWork() {
+        guard assistantStartedSearch else { return }
+        assistantStartedSearch = false
+        stopSearch()
+    }
+
+    private func look(start: Int?, count: Int) async -> ToolOutput {
+        let size = min(max(count, 1), 24)
+        // Bez udané pozice další neprohlédnuté, ať skrývání nic nepřeskočí.
+        let page: [MediaItem] = if let start {
+            Array(results.dropFirst(max(0, start - 1)).prefix(size))
+        } else {
+            Array(results.lazy.filter { !self.seenByAssistant.contains($0.id) }.prefix(size))
+        }
+        guard !page.isEmpty else { return ToolOutput(text: "Žádné další obrazy k prohlédnutí (zobrazeno \(results.count)).") }
         let thumbnails = await Thumbnails.map(page) { ImageTools.queryJPEG($0, crop: .full, maxSide: 384) }
         var images: [(label: String, jpeg: Data)] = []
         for item in page {
@@ -77,7 +110,8 @@ extension AppStore: AssistantHost {
             ].filter { !$0.isEmpty }.joined(separator: " | ")
             images.append(("#\(number(for: item.id)) \(facts)", jpeg))
         }
-        return ToolOutput(text: "Posílám \(images.count) náhledů (zobrazené pozice \(first + 1)–\(first + page.count) z \(results.count)). Obrazy označuj čísly za #.",
+        seenByAssistant.formUnion(page.map(\.id))
+        return ToolOutput(text: "Posílám \(images.count) náhledů z \(results.count) zobrazených. Neprohlédnutých zbývá \(unseenCount); další dostaneš voláním bez start. Obrazy označuj čísly za #.",
                           images: images)
     }
 }
