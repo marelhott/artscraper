@@ -1,0 +1,14 @@
+{
+ "resource_response": {
+  "status": "success",
+  "data": {
+   "id": "325877791726071636",
+   "pin_count": 332
+  }
+ },
+ "resource": {
+  "options": {
+   "bookmarks": []
+  }
+ }
+}

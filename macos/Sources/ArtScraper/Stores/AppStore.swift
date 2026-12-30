@@ -4,372 +4,557 @@ import Observation
 import OSLog
 import UniformTypeIdentifiers
 
+enum ResultOrigin: String, CaseIterable, Identifiable {
+    case all, found, similar
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: "Vše"
+        case .found: "Nalezené"
+        case .similar: "Podobné"
+        }
+    }
+}
+
 @MainActor @Observable
 final class AppStore {
-    var mode: SearchMode = .artist
-    var artistName = ""
-    var pinterestURL = ""
-    var selectedStyles: Set<String> = []
-    var resultLimit = 500
-    var minimumWidth = 0
-    var minimumHeight = 0
-    var minimumMegapixels = 0.0
-    var includeKeywords = ""
-    var excludeKeywords = ""
-    var usePinterest = true
-    var useGoogle = false
-    var deduplicate = true
-    var relevanceStrictness = 65 {
-        didSet { UserDefaults.standard.set(relevanceStrictness, forKey: "relevanceStrictness") }
-    }
-    var excludeAI = true
-    var highResolutionOnly = false {
-        didSet { applyResolutionFilter() }
-    }
-    var outputDirectory = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appending(path: "ArtScraper").path
-    var results: [MediaItem] = []
-    var selectedIDs: Set<FlexibleID> = Set<FlexibleID>()
+    // Hledání podle jména nebo textu
+    var mode: SearchMode = .text { didSet { save(mode.rawValue, "mode") } }
+    var query = "" { didSet { save(query, "query") } }
+    var isArtist = true { didSet { save(isArtist, "isArtist") } }
+    var selectedStyles: Set<String> = [] { didSet { save(Array(selectedStyles), "styles") } }
+    var usePinterest = true { didSet { save(usePinterest, "usePinterest") } }
+    var useGoogle = false { didSet { save(useGoogle, "useGoogle") } }
+    var deduplicate = true { didSet { save(deduplicate, "deduplicate") } }
+    var excludeAI = true { didSet { save(excludeAI, "excludeAI") } }
+    var includeKeywords = "" { didSet { save(includeKeywords, "includeKeywords") } }
+    var excludeKeywords = "" { didSet { save(excludeKeywords, "excludeKeywords") } }
+    var resultLimit = 500 { didSet { save(resultLimit, "resultLimit") } }
+
+    // Hledání podle obrázku
+    var references: [VisualReference] = []
+    var activeReferenceID: URL?
+    var suggestedRegions: [CropRect] = []
+    var visualCombinationMode: VisualCombinationMode = .any
+    /// 0 = jen velmi blízké, 1 = volnější.
+    var looseness = 0.6 { didSet { save(looseness, "looseness") } }
+
+    // Výsledky
+    private(set) var allResults: [MediaItem] = [] { didSet { refreshResults() } }
+    private(set) var results: [MediaItem] = []
+    var evidenceFilter: EvidenceFilter = .all { didSet { save(evidenceFilter.rawValue, "evidenceFilter"); refreshResults() } }
+    var originFilter: ResultOrigin = .all { didSet { refreshResults() } }
+    var quality = QualityFilter() { didSet { if quality != oldValue { saveQuality(); refreshResults() } } }
+    /// Skryté asistentem, s důvodem.
+    private(set) var hidden: [FlexibleID: String] = [:] { didSet { refreshResults() } }
+    /// Stálé číslo obrazu pro rozhovor s asistentem.
+    private var numbers: [FlexibleID: Int] = [:]
+    /// Co už asistent viděl.
+    var seenByAssistant: Set<FlexibleID> = []
+    /// Hledání spustil asistent, takže ho jeho Stop smí zrušit.
+    var assistantStartedSearch = false
+    /// Kolik originálů ještě čeká na zjištění rozměrů.
+    private(set) var checkingSizes = 0
+    private var probeTask: Task<Void, Never>?
+    var selectedIDs: Set<FlexibleID> = []
     var logs: [String] = []
+    var warnings: [String] = []
     var isSearching = false
     var isDownloading = false
     var progress: Double = 0
     var statusText = "Připraveno"
     var errorMessage: String?
-    var isLoggedIn = false
     var selectedPreview: MediaItem?
-    var displayMode: ResultsDisplayMode = .grid {
-        didSet { UserDefaults.standard.set(displayMode.rawValue, forKey: "resultsDisplayMode") }
+    var selectedInspection: MediaItem?
+    var outputDirectory = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appending(path: "ArtScraper").path {
+        didSet { save(outputDirectory, "outputDirectory") }
     }
-    var gridItemSize: Double = 210 {
-        didSet { UserDefaults.standard.set(gridItemSize, forKey: "gridItemSize") }
-    }
-    var visualCombinationMode: VisualCombinationMode = .any
+    var serpKey = ""
+    var displayMode: ResultsDisplayMode = .grid { didSet { save(displayMode.rawValue, "resultsDisplayMode") } }
+    var gridItemSize: Double = 210 { didSet { save(gridItemSize, "gridItemSize") } }
+
     var steeringPositiveIDs: Set<FlexibleID> = []
     var steeringNegativeIDs: Set<FlexibleID> = []
     var canonIDs: Set<FlexibleID> = []
     var clusters: [ResearchCluster] = []
-    var suggestedRegions: [CropRect] = []
-    var selectedInspection: MediaItem?
-    private var visualHistory: [(mode: SearchMode, artist: String, url: String, images: [URL], results: [MediaItem])] = []
-    private var allResults: [MediaItem] = []
 
-    // Visual search (.visual mode) — port principu z eagle clonu (PixelFinder):
-    // multipart PUT na Pinterest v3 visual_search/extension/image/.
-    var visualImages: [URL] = []
-    var useVisualCrop = false
-    var visualCrop: CropRect = .full
-    /// Pin cache pro visual mód — download podle id potřebuje původní PinterestPin,
-    /// MediaItem ho neobsahuje. Mapa id → pin.
-    private var visualPinCache: [String: PinterestPin] = [:]
+    private struct Snapshot {
+        let mode: SearchMode
+        let query: String
+        let references: [VisualReference]
+        let results: [MediaItem]
+        let selected: Set<FlexibleID>
+    }
+    private var history: [Snapshot] = []
+    private var searchTask: Task<Void, Never>?
+    /// Číslo běhu; opožděný výsledek zrušeného hledání se zahodí.
+    private(set) var generation = 0
 
     let styles = ["paintings", "drawings", "illustrations", "portraits", "sketches", "sculptures", "prints"]
-    private let backend = BackendService()
-    private let process = BackendProcess()
-    private let logger = Logger(subsystem: "cz.mulenmara.ArtScraper", category: "AppStore")
-    private var previewJobID: String?
-    private var searchTask: Task<Void, Never>?
-    private var isBackendSearching = false
-    var canStopSearch: Bool { isBackendSearching && previewJobID != nil }
-    /// Pinterest visual-search auth store (nezávislý na backend session — vlastní WKWebView login).
-    private let visualAuth = PinterestAuthStore.shared
-    private let visualClient = PinterestVisualClient.shared
     private let eagleBridge = EagleBridge()
+    private let logger = Logger(subsystem: "cz.mulenmara.ArtScraper", category: "AppStore")
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        restore()
+        serpKey = defaults === UserDefaults.standard ? Keychain.read(.serp) : ""
+    }
+
+    // MARK: - Odvozené
 
     var canSearch: Bool {
         guard !isSearching else { return false }
         switch mode {
-        case .artist:
-            return !artistName.trimmingCharacters(in: .whitespaces).isEmpty && (usePinterest || useGoogle)
-        case .scrape:
-            return !pinterestURL.trimmingCharacters(in: .whitespaces).isEmpty && (usePinterest || useGoogle)
-        case .visual:
-            return !visualImages.isEmpty
+        case .text: return !query.trimmingCharacters(in: .whitespaces).isEmpty && (usePinterest || useGoogle)
+        case .image: return !references.isEmpty
         }
+    }
+    var canStopSearch: Bool { searchTask != nil && isSearching }
+    var canGoBack: Bool { !history.isEmpty }
+    var hasEvidence: Bool { allResults.contains { $0.evidence != nil } }
+    var hasSimilar: Bool { allResults.contains(where: \.isSimilar) }
+    var activeReference: VisualReference? {
+        references.first { $0.id == activeReferenceID } ?? references.first
+    }
+    private var maxDistance: Float { Float(0.95 + looseness * 0.45) }
+
+    private var filters: ResultFilters {
+        ResultFilters(
+            include: ResultFilters.terms(includeKeywords), exclude: ResultFilters.terms(excludeKeywords),
+            excludeAI: excludeAI)
     }
 
-    init() {
-        if let rawMode = UserDefaults.standard.string(forKey: "resultsDisplayMode"),
-           let savedMode = ResultsDisplayMode(rawValue: rawMode) {
-            displayMode = savedMode
-        }
-        let savedSize = UserDefaults.standard.double(forKey: "gridItemSize")
-        if savedSize >= 140 { gridItemSize = savedSize }
-        if UserDefaults.standard.object(forKey: "relevanceStrictness") != nil {
-            relevanceStrictness = UserDefaults.standard.integer(forKey: "relevanceStrictness")
-        }
-        Task { await bootstrap() }
-    }
-
-    func bootstrap() async {
-        do {
-            if !(await backend.isReady()) {
-                try process.start()
-                try await backend.waitUntilReady()
-            }
-            isLoggedIn = try await backend.loginStatus().loggedIn
-            statusText = "Připraveno"
-        } catch { present(error) }
-    }
+    // MARK: - Hledání
 
     func startSearch() {
         guard canSearch else { return }
-        if mode == .visual {
-            Task { await runVisualSearch() }
-        } else {
-            searchTask = Task { await search() }
+        switch mode {
+        case .text: searchByText()
+        case .image: searchByImage()
         }
-    }
-
-    /// Visual search — port principu z eagle clonu (PixelFinder).
-    /// Více obrázků → souběžný visual search pro každý přes TaskGroup, sloučení + dedup.
-    @MainActor
-    func runVisualSearch(recordHistory: Bool = true) async {
-        if recordHistory { rememberCurrentResearch() }
-        isSearching = true
-        results = []; allResults = []; selectedIDs = []; logs = []; progress = 0
-        visualPinCache = [:]
-        statusText = "Přihlašuji se do Pinterestu…"
-
-        // 1) Zajistit login (otevře login sheet pokud třeba, čeká na dokončení).
-        await visualAuth.ensureLoggedIn()
-        guard visualAuth.isLoggedIn else {
-            statusText = "Pinterest login zrušen"
-            isSearching = false
-            return
-        }
-
-        let crop = useVisualCrop ? visualCrop : .full
-        let total = visualImages.count
-        var done = 0
-        statusText = "Hledám vizuálně (0/\(total))…"
-
-        // 2) Souběžný visual search pro každý obrázek.
-        let merged = await withTaskGroup(of: [PinterestPin].self, returning: [PinterestPin].self) { [visualClient] group in
-            for url in visualImages {
-                group.addTask {
-                    do {
-                        let (pins, _) = try await visualClient.visualSearch(imageURL: url, crop: crop)
-                        return pins
-                    } catch PinterestError.unauthorized {
-                        // Signál — handler výše otevře login.
-                        return []
-                    } catch {
-                        return []
-                    }
-                }
-            }
-            var all: [PinterestPin] = []
-            for await batch in group {
-                done += 1
-                progress = Double(done) / Double(total)
-                statusText = "Hledám vizuálně (\(done)/\(total))…"
-                all.append(contentsOf: batch)
-            }
-            return all
-        }
-
-        // 3) Dedup podle Pinterest pin id a src URL.
-        var seen = Set<String>()
-        var unique: [PinterestPin] = []
-        for pin in merged {
-            let key = pin.id + "|" + pin.imageMediumURL.absoluteString
-            if seen.insert(key).inserted { unique.append(pin) }
-        }
-
-        // 4) Vizuální re-ranking — seřadit piny podle skutečné vizuální podobnosti
-        //    k dotazovacím obrázkům (Vision featureprint) a zahodit nepodobné.
-        //    Řeší „doporučovací šum": Pinterest míchá relevantní piny s nerelevantními.
-        statusText = "Hodnotím vizuální podobnost (\(unique.count) pinů)…"
-        let queryData = visualImages.compactMap { try? Data(contentsOf: $0) }
-        let ranked = await VisualReRanker.shared.rerank(pins: unique, queries: queryData, strategy: visualCombinationMode)
-        let rankedPins = ranked.map { $0.pin }
-
-        // 5) Normalizace PinterestPin → MediaItem (napojení na stávající grid/select/download).
-        //    matchScore = vizuální distance z re-rankeru (nižší = podobnější).
-        for pin in rankedPins { visualPinCache[pin.id] = pin }
-        let items = ranked.enumerated().map { (i, entry) in
-            MediaItem(
-                id: FlexibleID(value: entry.pin.id),
-                src: entry.pin.imageMediumURL,
-                alt: "Pinterest visual search",
-                title: nil,
-                source: "pinterest-visual",
-                resolution: [entry.pin.width, entry.pin.height],
-                matchScore: Double(entry.distance)
-            )
-        }
-        setSearchResults(items)
-        steeringPositiveIDs = []; steeringNegativeIDs = []; canonIDs = []; clusters = []
-        progress = 1
-        statusText = resultStatusText
-
-        // Pokud nedošlo k žádným výsledkům a session je neplatná → otevřít login.
-        if results.isEmpty && !visualAuth.isLoggedIn {
-            visualAuth.isLoginSheetPresented = true
-        }
-        isSearching = false
     }
 
     func stopSearch() {
-        guard let jobID = previewJobID, isBackendSearching else { return }
         searchTask?.cancel()
-        Task {
-            do { try await backend.stop(jobID: jobID) }
-            catch { logs.append("Zastavení backendu selhalo: \(error.localizedDescription)") }
+        searchTask = nil
+        stopProbing()
+        generation += 1
+        isSearching = false
+        statusText = "Hledání zastaveno"
+        logs.append(statusText)
+    }
+
+    private func searchByText() {
+        let request = TextSearchRequest(
+            text: query, isArtist: isArtist, styles: selectedStyles.sorted(), limit: resultLimit,
+            usePinterest: usePinterest, useWeb: useGoogle, webKey: serpKey,
+            deduplicate: deduplicate, filters: filters)
+        run(keepResults: false) { report in
+            try await TextSearch.run(request, report: report)
         }
     }
 
-    func search() async {
-        isBackendSearching = true
-        defer { isBackendSearching = false }
-        rememberCurrentResearch()
-        isSearching = true
-        results = []; allResults = []; selectedIDs = []; logs = []; progress = 0
-        previewJobID = nil
-        statusText = "Hledám…"
-        let request = SearchRequest(
-            mode: mode.rawValue,
-            name: mode == .artist ? artistName : nil,
-            query: mode == .scrape ? pinterestURL : nil,
-            chips: Array(selectedStyles).sorted(), count: resultLimit,
-            minW: minimumWidth, minH: minimumHeight, minMp: minimumMegapixels,
-            sources: [usePinterest ? "pinterest" : nil, useGoogle ? "google" : nil].compactMap { $0 },
-            dedup: deduplicate, relevanceStrictness: relevanceStrictness, excludeAi: excludeAI,
-            kwInclude: includeKeywords, kwExclude: excludeKeywords
-        )
-        do {
-            let jobID = try await backend.startPreview(request)
-            previewJobID = jobID
-            if Task.isCancelled {
-                try? await backend.stop(jobID: jobID)
-                throw CancellationError()
-            }
-            let eventTask = Task {
-                do {
-                    for try await event in await backend.events(path: "api/preview/stream/\(jobID)") {
-                        try Task.checkCancellation()
-                        if let text = event.text { logs.append(text); statusText = text }
-                        if let pct = event.pct { progress = min(0.95, Double(pct) / 100) }
-                        if let found = event.found { statusText = "Nalezeno \(found) kandidátů · ověřuji relevanci…" }
-                    }
-                } catch is CancellationError { }
-                catch { logs.append("Průběžné spojení přerušeno; čekám na konečný výsledek.") }
-            }
-            defer { eventTask.cancel() }
-            let final = try await backend.waitForPreviewResult(jobID: jobID, timeout: .seconds(300))
-            try Task.checkCancellation()
-            setSearchResults(final.images)
-            steeringPositiveIDs = []; steeringNegativeIDs = []; canonIDs = []; clusters = []
-            progress = 1
-            statusText = resultStatusText
-        } catch is CancellationError {
-            statusText = "Hledání zastaveno"
-            logs.append(statusText)
-        } catch { present(error) }
-        isSearching = false
-    }
-
-    func downloadSelected() {
-        guard !selectedIDs.isEmpty else { return }
-        if mode == .visual {
-            Task { await downloadVisualSelected() }
+    private func searchByImage() {
+        let queries = references.compactMap { reference in
+            (try? Data(contentsOf: reference.url)).flatMap { ImageTools.queryJPEG($0, crop: reference.crop) }
+        }
+        guard queries.count == references.count else {
+            errorMessage = "Některý z obrázků nejde načíst. Odeberte ho a přidejte znovu."
             return
         }
-        guard let previewJobID else { return }
-        Task {
-            isDownloading = true; statusText = "Stahuji…"
+        let request = ImageSearchRequest(
+            queries: queries, limit: resultLimit, combination: visualCombinationMode,
+            maxDistance: maxDistance, filters: filters)
+        run(keepResults: false) { report in
+            try await ImageSearch.run(request, report: report)
+        }
+    }
+
+    /// Vybrané obrazy použije jako předlohy a nálezy přidá; autorství tím nedokládá.
+    func findSimilarToSelected() {
+        let seeds = Array(allResults.filter { selectedIDs.contains($0.id) }.prefix(8))
+        guard !seeds.isEmpty, !isSearching else { return }
+        let limit = resultLimit, combination = visualCombinationMode, distance = maxDistance, filters = filters
+        run(keepResults: true) { report in
+            let thumbnails = await Thumbnails.map(seeds) { data in
+                ImageTools.queryJPEG(data, crop: .full)
+            }
+            // Náhled 236 px na dotaz stačí málo; vezmeme větší variantu, pokud je.
+            var queries: [Data] = []
+            for seed in seeds {
+                if let large = await Thumbnails.data(for: seed.previewURL), let jpeg = ImageTools.queryJPEG(large, crop: .full) {
+                    queries.append(jpeg)
+                } else if let small = thumbnails[seed.thumbnailURL] {
+                    queries.append(small)
+                }
+            }
+            guard !queries.isEmpty else { throw PinterestError.network("vybrané obrázky nejde stáhnout") }
+            return try await ImageSearch.run(
+                ImageSearchRequest(queries: queries, limit: limit, combination: combination, maxDistance: distance, filters: filters),
+                report: report)
+        }
+    }
+
+    private func run(keepResults: Bool, _ operation: @escaping @Sendable (TextSearch.Report) async throws -> SearchOutcome) {
+        remember()
+        stopProbing()
+        generation += 1
+        let current = generation
+        isSearching = true
+        progress = 0
+        warnings = []
+        logs = []
+        statusText = "Hledám…"
+        if !keepResults {
+            allResults = []
+            selectedIDs = []
+            hidden = [:]
+            resetResearch()
+            originFilter = .all
+            // Atlas pro nové výsledky ještě neexistuje; ukázat je rovnou.
+            if displayMode == .atlas { displayMode = .grid }
+        }
+
+        searchTask = Task {
             do {
-                let request = DownloadRequest(previewJobId: previewJobID, selectedIds: selectedIDs.map(\.description), output: outputDirectory)
-                let jobID = try await backend.startDownload(request)
-                for try await event in await backend.events(path: "api/download/stream/\(jobID)") {
-                    if let text = event.text { logs.append(text); statusText = text }
-                    if event.type == "done" {
-                        statusText = event.status == "done" ? "Staženo do \(outputDirectory)" : "Stahování selhalo"
+                await PinterestClient.shared.useAccount(cookieHeader: PinterestAuthStore.shared.cookieHeader())
+                let outcome = try await operation { [weak self] update in
+                    await self?.apply(update, run: current)
+                }
+                try Task.checkCancellation()
+                guard current == generation else { return }
+                if keepResults { addSimilar(outcome.items) } else { allResults = outcome.items }
+                warnings = outcome.warnings
+                logs += outcome.warnings
+                progress = 1
+                if !keepResults { statusText = countText }
+                probeSizes()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard current == generation else { return }
+                present(error)
+            }
+            isSearching = false
+            searchTask = nil
+        }
+    }
+
+    private func apply(_ update: SearchProgress, run: Int) {
+        guard run == generation else { return }
+        progress = update.fraction
+        statusText = update.message
+        logs.append(update.message)
+    }
+
+    private func addSimilar(_ items: [MediaItem]) {
+        var known = Set(allResults.map(\.src))
+        let knownIDs = Set(allResults.map(\.id))
+        let added = items.filter { !knownIDs.contains($0.id) && known.insert($0.src).inserted }.map { item in
+            var copy = item
+            copy.isSimilar = true
+            return copy
+        }
+        allResults += added
+        selectedIDs = []
+        originFilter = added.isEmpty ? .all : .similar
+        statusText = added.isEmpty ? "Nic nového podobného" : "Přidáno \(added.count) podobných"
+    }
+
+    // MARK: - Skutečné rozměry
+
+    private func stopProbing() {
+        probeTask?.cancel()
+        probeTask = nil
+        checkingSizes = 0
+    }
+
+    private func probeSizes() {
+        stopProbing()
+        let pending = allResults.filter { $0.fileBytes == nil }
+        guard !pending.isEmpty else { return }
+        checkingSizes = pending.count
+        probeTask = Task {
+            var found: [FlexibleID: ImageProbe.Info] = [:]
+            var done = 0
+            await withTaskGroup(of: (FlexibleID, ImageProbe.Info?).self) { group in
+                var iterator = pending.makeIterator()
+                func enqueue() {
+                    guard !Task.isCancelled, let item = iterator.next() else { return }
+                    group.addTask { (item.id, await ImageProbe.probe(item)) }
+                }
+                for _ in 0..<8 { enqueue() }
+                while let (id, info) = await group.next() {
+                    if Task.isCancelled { break }
+                    done += 1
+                    found[id] = info
+                    enqueue()
+                    // Po dávkách, ať se mřížka nepřekresluje po každém obrázku.
+                    if done % 40 == 0 || done == pending.count {
+                        checkingSizes = pending.count - done
+                        applySizes(found)
+                        found = [:]
                     }
                 }
+                group.cancelAll()
+            }
+        }
+    }
+
+    private func applySizes(_ found: [FlexibleID: ImageProbe.Info]) {
+        var updated = allResults
+        for index in updated.indices {
+            guard let info = found[updated[index].id] else { continue }
+            updated[index].resolution = [info.width, info.height]
+            updated[index].fileBytes = info.bytes
+            updated[index].sizeVerified = true
+        }
+        allResults = updated
+    }
+
+    // MARK: - Asistent
+
+    /// Jen pro testy: naplní výsledky bez hledání.
+    func loadForTesting(_ items: [MediaItem]) { allResults = items }
+
+    func waitForSearch() async { await searchTask?.value }
+
+    func number(for id: FlexibleID) -> Int {
+        if let known = numbers[id] { return known }
+        numbers[id] = numbers.count + 1
+        return numbers.count
+    }
+
+    func id(for number: Int) -> FlexibleID? { numbers.first { $0.value == number }?.key }
+
+    func hide(_ ids: [FlexibleID], reason: String) {
+        var updated = hidden
+        for id in ids { updated[id] = reason }
+        hidden = updated
+    }
+
+    func showHidden() { hidden = [:] }
+
+    // MARK: - Zobrazení výsledků
+
+    private func refreshResults() {
+        var items = allResults
+        switch originFilter {
+        case .all: break
+        case .found: items = items.filter { !$0.isSimilar }
+        case .similar: items = items.filter(\.isSimilar)
+        }
+        if evidenceFilter != .all {
+            // Podobné nemají doložení, filtr doložení se jich netýká.
+            items = items.filter { $0.isSimilar || ($0.evidence ?? .confirmed) >= evidenceFilter.minimum }
+        }
+        if !hidden.isEmpty { items = items.filter { hidden[$0.id] == nil } }
+        items = quality.apply(items, checking: checkingSizes > 0)
+        results = items
+        selectedIDs.formIntersection(Set(items.map(\.id)))
+    }
+
+    var countText: String {
+        results.count == allResults.count ? "\(results.count) výsledků" : "\(results.count) z \(allResults.count) výsledků"
+    }
+
+    // MARK: - Historie
+
+    private func remember() {
+        guard !allResults.isEmpty else { return }
+        history.append(Snapshot(mode: mode, query: query, references: references, results: allResults, selected: selectedIDs))
+        if history.count > 8 { history.removeFirst() }
+    }
+
+    func goBackInResearch() {
+        guard let snapshot = history.popLast() else { return }
+        if isSearching { stopSearch() }
+        mode = snapshot.mode
+        query = snapshot.query
+        references = snapshot.references
+        originFilter = .all
+        hidden = [:]
+        allResults = snapshot.results
+        selectedIDs = snapshot.selected.intersection(Set(results.map(\.id)))
+        warnings = []
+        resetResearch()
+        statusText = countText
+        probeSizes()
+    }
+
+    private func resetResearch() {
+        steeringPositiveIDs = []
+        steeringNegativeIDs = []
+        canonIDs = []
+        clusters = []
+    }
+
+    // MARK: - Výběr
+
+    func toggle(_ item: MediaItem) {
+        if selectedIDs.contains(item.id) { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
+    }
+    func selectAll() { selectedIDs = Set(results.map(\.id)) }
+    func deselectAll() { selectedIDs.removeAll() }
+
+    /// Obrázek, který se nepodařilo načíst, odstraní natrvalo (nevrátí se přepnutím filtru).
+    func discardUnloadable(_ id: FlexibleID) {
+        Task { @MainActor in
+            allResults.removeAll { $0.id == id }
+        }
+    }
+
+    // MARK: - Stahování a export
+
+    private var selectedItems: [MediaItem] { results.filter { selectedIDs.contains($0.id) } }
+
+    func downloadSelected() {
+        let items = selectedItems
+        guard !items.isEmpty, !isDownloading else { return }
+        let folder = URL(fileURLWithPath: outputDirectory)
+        isDownloading = true
+        Task {
+            defer { isDownloading = false }
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            } catch {
+                present(error)
+                return
+            }
+            var downloaded = 0
+            var failed = 0
+            for item in items {
+                statusText = "Stahuji \(downloaded + failed + 1) z \(items.count)…"
+                do {
+                    let file = try await Downloader.fetch(item, into: folder)
+                    downloaded += 1
+                    logs.append("✓ \(file.lastPathComponent)")
+                } catch {
+                    failed += 1
+                    logs.append("✗ \(item.displayTitle): \(error.localizedDescription)")
+                }
+            }
+            statusText = failed == 0 ? "Staženo \(downloaded) do \(folder.lastPathComponent)" : "Staženo \(downloaded), selhalo \(failed)"
+        }
+    }
+
+    func chooseOutputDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url { outputDirectory = url.path }
+    }
+
+    func revealOutput() { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: outputDirectory) }
+
+    func sendSelectedToEagle() {
+        let items = selectedItems
+        let artist = mode == .text && isArtist ? query : ""
+        Task {
+            isDownloading = true
+            statusText = "Předávám do Eagle…"
+            do { statusText = "Předáno do Eagle: \(try await eagleBridge.send(items, artist: artist))" }
+            catch { present(error) }
+            isDownloading = false
+        }
+    }
+
+    func sendSelectedToPureRef() {
+        let items = selectedItems
+        Task {
+            isDownloading = true
+            statusText = "Připravuji PureRef plochu…"
+            do {
+                let folder = URL(fileURLWithPath: outputDirectory).appending(path: "PureRef-\(Int(Date().timeIntervalSince1970))")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var files: [URL] = []
+                for (index, item) in items.enumerated() {
+                    files.append(try await Downloader.fetch(item, into: folder, name: "reference-\(index + 1)"))
+                }
+                try PureRefBridge().open(files)
+                statusText = "Otevřeno v PureRef: \(files.count)"
             } catch { present(error) }
             isDownloading = false
         }
     }
 
-    /// Stahování vybraných visual-search výsledků — přes PinterestVisualClient
-    /// přímo do outputDirectory (resolve originálu přes /originals/).
-    @MainActor
-    func downloadVisualSelected() async {
-        isDownloading = true; statusText = "Stahuji…"
-        let folder = URL(fileURLWithPath: outputDirectory)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        } catch {
-            present(error); isDownloading = false; return
-        }
-        let selected = selectedIDs.map(\.description)
-        var downloaded = 0
-        for id in selected {
-            guard let pin = visualPinCache[id] else { continue }
-            do {
-                let dest = try await visualClient.downloadToFolder(pin, folder: folder)
-                downloaded += 1
-                statusText = "Staženo \(downloaded)/\(selected.count)…"
-                logs.append("✓ \(dest.lastPathComponent)")
-            } catch {
-                logs.append("✗ pin \(id): \(error.localizedDescription)")
-            }
-        }
-        statusText = downloaded > 0 ? "Staženo \(downloaded) do \(outputDirectory)" : "Stahování selhalo"
-        isDownloading = false
-    }
+    func openSource(_ item: MediaItem) { if let url = item.sourceURL { NSWorkspace.shared.open(url) } }
 
-    func chooseOutputDirectory() {
-        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
-        if panel.runModal() == .OK, let url = panel.url { outputDirectory = url.path }
-    }
+    // MARK: - Referenční obrázky
 
-    // MARK: - Visual search: správa vstupních obrázků
-
-    /// Otevře file picker pro výběr jednoho i více obrázků.
     func addVisualImages() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.canChooseFiles = true
         panel.allowedContentTypes = [.image]
-        if panel.runModal() == .OK {
-            for url in panel.urls where !visualImages.contains(url) {
-                visualImages.append(url)
-            }
-        }
+        if panel.runModal() == .OK { addVisualImageURLs(panel.urls) }
     }
 
-    /// Přidá obrázky z drag&drop (URL).
     func addVisualImageURLs(_ urls: [URL]) {
-        let imgExt = Set(["jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "tiff"])
         for url in urls {
-            let ext = url.pathExtension.lowercased()
-            guard imgExt.contains(ext) else { continue }
-            if !visualImages.contains(url) { visualImages.append(url) }
+            guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true,
+                  !references.contains(where: { $0.url == url }) else { continue }
+            references.append(VisualReference(url: url))
+            activeReferenceID = url
+            suggestedRegions = []
         }
     }
 
-    func removeVisualImage(_ url: URL) { visualImages.removeAll { $0 == url } }
-    func clearVisualImages() { visualImages.removeAll() }
+    func selectReference(_ id: URL) {
+        activeReferenceID = id
+        suggestedRegions = []
+    }
 
-    func toggle(_ item: MediaItem) { if selectedIDs.contains(item.id) { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) } }
+    func setCrop(_ crop: CropRect, for id: URL) {
+        guard let index = references.firstIndex(where: { $0.id == id }) else { return }
+        references[index].crop = crop.clamped
+    }
 
-    /// Odstraní pin, jehož obrázek se nepodařilo načíst (mrtvé URL) — šedé
-    /// placeholder karty v gridu nemají pro výběr žádnou hodnotu.
-    func discardUnloadable(_ id: FlexibleID) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            results.removeAll { $0.id == id }
-            selectedIDs.remove(id)
+    func removeReference(_ id: URL) {
+        references.removeAll { $0.id == id }
+        suggestedRegions = []
+    }
+
+    func clearReferences() {
+        references = []
+        suggestedRegions = []
+    }
+
+    func suggestRegions() {
+        guard let reference = activeReference else { return }
+        Task {
+            let regions = await ResearchVisionService.shared.suggestedRegions(for: reference.url)
+            guard activeReference?.id == reference.id else { return }
+            suggestedRegions = regions
+            if let first = regions.first { setCrop(first, for: reference.id) }
+            else { statusText = "V obrázku jsem nenašel výraznou oblast" }
         }
     }
-    func selectAll() { selectedIDs = Set(results.map(\.id)) }
-    func deselectAll() { selectedIDs.removeAll() }
-    func revealOutput() { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: outputDirectory) }
 
-    // MARK: - Research controls (session only)
+    func pivotVisualSearch(from item: MediaItem) {
+        guard !isSearching else { return }
+        Task {
+            statusText = "Připravuji předlohu…"
+            do {
+                let folder = FileManager.default.temporaryDirectory.appending(path: "ArtScraper-pivot-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = try await Downloader.fetch(item, into: folder, name: "predloha")
+                remember()
+                mode = .image
+                references = [VisualReference(url: file)]
+                activeReferenceID = file
+                suggestedRegions = []
+                // Předchozí výsledky jsou už v historii.
+                allResults = []
+                searchByImage()
+            } catch { present(error) }
+        }
+    }
+
+    // MARK: - Práce s výsledky
 
     func togglePositiveSteering(_ item: MediaItem) {
         if steeringPositiveIDs.contains(item.id) { steeringPositiveIDs.remove(item.id) }
@@ -382,157 +567,94 @@ final class AppStore {
     }
 
     func toggleCanon(_ item: MediaItem) {
-        if canonIDs.contains(item.id) { canonIDs.remove(item.id) }
-        else { canonIDs.insert(item.id) }
+        if canonIDs.contains(item.id) { canonIDs.remove(item.id) } else { canonIDs.insert(item.id) }
     }
 
     func applyVisualSteering() {
-        let positives = results.filter { steeringPositiveIDs.contains($0.id) || canonIDs.contains($0.id) }
-        let negatives = results.filter { steeringNegativeIDs.contains($0.id) }
-        guard !positives.isEmpty else { statusText = "Vyberte alespoň jednu pozitivní referenci"; return }
+        let positives = allResults.filter { steeringPositiveIDs.contains($0.id) || canonIDs.contains($0.id) }
+        let negatives = allResults.filter { steeringNegativeIDs.contains($0.id) }
+        guard !positives.isEmpty, !isSearching else { return }
+        let current = generation
         Task {
-            isSearching = true; statusText = "Přerovnávám podle vašeho směru…"
-            results = await ResearchVisionService.shared.rerank(results, positive: positives, negative: negatives, strictIntersection: visualCombinationMode == .intersection) { done, total in
-                await MainActor.run {
-                    self.progress = Double(done) / Double(max(1, total))
-                    self.statusText = "Přerovnávám: \(done)/\(total)"
-                }
-            }
-            statusText = "Směr aplikován · +\(positives.count) / −\(negatives.count)"
+            isSearching = true
+            statusText = "Přerovnávám podle vašeho směru…"
+            let ranked = await ResearchVisionService.shared.rerank(
+                allResults, positive: positives, negative: negatives,
+                strictIntersection: visualCombinationMode == .intersection)
+            guard current == generation else { return }
+            allResults = ranked
+            statusText = "Přerovnáno podle \(positives.count) vzorů"
             isSearching = false
         }
     }
 
     func buildAtlas() {
+        guard !isSearching, !results.isEmpty else { return }
+        let current = generation
         Task {
-            isSearching = true; statusText = "Mapuji vizuální větve…"
-            clusters = await ResearchVisionService.shared.clusters(for: results) { done, total in
-                await MainActor.run {
-                    self.progress = Double(done) / Double(max(1, total))
-                    self.statusText = "Atlas: \(done)/\(total) náhledů"
-                }
+            isSearching = true
+            statusText = "Mapuji vizuální větve…"
+            let built = await ResearchVisionService.shared.clusters(for: results) { done, total in
+                await MainActor.run { self.progress = Double(done) / Double(max(1, total)) }
             }
+            guard current == generation else { return }
+            clusters = built
             displayMode = .atlas
-            statusText = "Atlas: \(clusters.count) vizuálních větví"
+            statusText = "Atlas: \(built.count) vizuálních větví"
             isSearching = false
         }
     }
 
-    func suggestRegionsForVisualSearch() {
-        guard let first = visualImages.first else { return }
-        Task {
-            statusText = "Hledám významné oblasti…"
-            suggestedRegions = await ResearchVisionService.shared.suggestedRegions(for: first)
-            if let firstSuggestion = suggestedRegions.first { visualCrop = firstSuggestion; useVisualCrop = true }
-            statusText = suggestedRegions.isEmpty ? "Nenašel jsem výraznou oblast" : "Navrženy \(suggestedRegions.count) oblasti"
-        }
+    func saveSerpKey() {
+        if !Keychain.write(serpKey, to: .serp) { errorMessage = "Klíč se nepodařilo uložit do Klíčenky." }
     }
 
-    func pivotVisualSearch(from item: MediaItem) {
-        Task {
-            statusText = "Připravuji vizuální stopu…"
-            do {
-                let (temporary, response) = try await URLSession.shared.download(from: item.src)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
-                let target = FileManager.default.temporaryDirectory.appending(path: "ArtScraper-pivot-\(UUID().uuidString).jpg")
-                try FileManager.default.moveItem(at: temporary, to: target)
-                rememberCurrentResearch()
-                mode = .visual; visualImages = [target]; useVisualCrop = false; suggestedRegions = []
-                statusText = "Vizuální stopa připravena"
-                await runVisualSearch(recordHistory: false)
-            } catch { present(error) }
-        }
+    private func present(_ error: Error) {
+        errorMessage = error.localizedDescription
+        statusText = "Hledání se nepovedlo"
+        logger.error("\(error.localizedDescription, privacy: .public)")
     }
 
-    func goBackInResearch() {
-        guard let snapshot = visualHistory.popLast() else { return }
-        mode = snapshot.mode; artistName = snapshot.artist; pinterestURL = snapshot.url; visualImages = snapshot.images
-        setSearchResults(snapshot.results)
-        statusText = "Vráceno v rámci relace"
+    // MARK: - Nastavení
+
+    private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
+
+    private func saveQuality() {
+        save(quality.minMegapixels, "quality.megapixels")
+        save(quality.minShortSide, "quality.shortSide")
+        save(quality.orientation.rawValue, "quality.orientation")
+        save(quality.hideCompressed, "quality.hideCompressed")
+        save(quality.sort.rawValue, "quality.sort")
     }
 
-    func provenance(for item: MediaItem) -> ProvenanceGrade {
-        let value = (item.domain ?? item.sourceURL?.host ?? "").lowercased()
-        let primary = ["museum", "moma.org", "tate.org.uk", "metmuseum.org", "nga.gov", "artic.edu", "wikimedia.org", "google.com"]
-        let repost = ["pinterest", "instagram", "tumblr", "facebook", "twitter", "x.com"]
-        if primary.contains(where: { value.contains($0) }) { return .primary }
-        if repost.contains(where: { value.contains($0) }) { return .repost }
-        return .unknown
+    private func restore() {
+        func value<T>(_ key: String) -> T? { defaults.object(forKey: key) as? T }
+        var saved = QualityFilter()
+        saved.minMegapixels = value("quality.megapixels") ?? 0
+        saved.minShortSide = value("quality.shortSide") ?? 0
+        saved.orientation = Orientation(rawValue: value("quality.orientation") ?? "") ?? .any
+        saved.hideCompressed = value("quality.hideCompressed") ?? false
+        saved.sort = ResultSort(rawValue: value("quality.sort") ?? "") ?? .relevance
+        quality = saved
+        if let raw: String = value("mode"), let saved = SearchMode(rawValue: raw) { mode = saved }
+        if let saved: String = value("query") { query = saved }
+        if let saved: Bool = value("isArtist") { isArtist = saved }
+        if let saved: [String] = value("styles") { selectedStyles = Set(saved) }
+        if let saved: Bool = value("usePinterest") { usePinterest = saved }
+        if let saved: Bool = value("useGoogle") { useGoogle = saved }
+        if let saved: Bool = value("deduplicate") { deduplicate = saved }
+        if let saved: Bool = value("excludeAI") { excludeAI = saved }
+        if let saved: String = value("includeKeywords") { includeKeywords = saved }
+        if let saved: String = value("excludeKeywords") { excludeKeywords = saved }
+        if let saved: Int = value("resultLimit") { resultLimit = saved }
+        if let saved: Double = value("looseness") { looseness = saved }
+        if let saved: String = value("outputDirectory") { outputDirectory = saved }
+        if let raw: String = value("evidenceFilter"), let saved = EvidenceFilter(rawValue: raw) { evidenceFilter = saved }
+        if let raw: String = value("resultsDisplayMode"), let saved = ResultsDisplayMode(rawValue: raw) { displayMode = saved }
+        if let saved: Double = value("gridItemSize"), saved >= 140 { gridItemSize = saved }
     }
+}
 
-    func sendSelectedToEagle() {
-        let items = results.filter { selectedIDs.contains($0.id) }
-        Task {
-            isDownloading = true; statusText = "Předávám do Eagle…"
-            do { let count = try await eagleBridge.send(items, artist: artistName); statusText = "Předáno do Eagle: \(count)" }
-            catch { present(error) }
-            isDownloading = false
-        }
-    }
-
-    func sendSelectedToPureRef() {
-        let items = results.filter { selectedIDs.contains($0.id) }
-        Task {
-            isDownloading = true; statusText = "Připravuji PureRef plochu…"
-            do {
-                let folder = URL(fileURLWithPath: outputDirectory).appending(path: "PureRef-\(Int(Date().timeIntervalSince1970))")
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                var files: [URL] = []
-                for (index, item) in items.enumerated() {
-                    let (temp, _) = try await URLSession.shared.download(from: item.src)
-                    let ext = item.src.pathExtension.isEmpty ? "jpg" : item.src.pathExtension
-                    let output = folder.appending(path: "reference-\(index + 1).\(ext)")
-                    try FileManager.default.moveItem(at: temp, to: output); files.append(output)
-                }
-                try PureRefBridge().open(files)
-                statusText = "Otevřeno v PureRef: \(files.count)"
-            } catch { present(error) }
-            isDownloading = false
-        }
-    }
-
-    func openSource(_ item: MediaItem) { if let url = item.sourceURL { NSWorkspace.shared.open(url) } }
-
-    private func rememberCurrentResearch() {
-        guard !results.isEmpty else { return }
-        visualHistory.append((mode, artistName, pinterestURL, visualImages, results))
-        if visualHistory.count > 8 { visualHistory.removeFirst() }
-    }
-
-    private var resultStatusText: String {
-        highResolutionOnly ? "Vysoké rozlišení: \(results.count) z \(allResults.count)" : "\(allResults.count) výsledků"
-    }
-
-    private func setSearchResults(_ items: [MediaItem]) {
-        allResults = items
-        selectedIDs = []
-        applyResolutionFilter()
-    }
-
-    private func applyResolutionFilter() {
-        guard highResolutionOnly else {
-            results = allResults
-            return
-        }
-        let ranked = allResults
-            .filter { ($0.resolution?.count ?? 0) >= 2 }
-            .sorted {
-                (($0.resolution?[0] ?? 0) * ($0.resolution?[1] ?? 0)) > (($1.resolution?[0] ?? 0) * ($1.resolution?[1] ?? 0))
-            }
-        guard !ranked.isEmpty else {
-            results = []
-            return
-        }
-        let preferredCount = min(ranked.count, max(12, Int((Double(ranked.count) * 0.30).rounded(.up))))
-        results = Array(ranked.prefix(preferredCount))
-        selectedIDs.formIntersection(Set(results.map(\.id)))
-        if !isSearching { statusText = resultStatusText }
-    }
-
-    private func merge(_ newItems: [MediaItem]) {
-        let known = Set(allResults.map(\.src))
-        allResults.append(contentsOf: newItems.filter { !known.contains($0.src) })
-        applyResolutionFilter()
-    }
-    private func present(_ error: Error) { errorMessage = error.localizedDescription; statusText = "Chyba"; logger.error("\(error.localizedDescription, privacy: .public)") }
+extension MediaItem {
+    var pixelCount: Int { (resolution?.first ?? 0) * (resolution?.dropFirst().first ?? 0) }
 }

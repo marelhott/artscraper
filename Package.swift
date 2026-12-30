@@ -13,7 +13,8 @@ let package = Package(
         .testTarget(
             name: "ArtScraperTests",
             dependencies: ["ArtScraper"],
-            path: "macos/Tests/ArtScraperTests"
+            path: "macos/Tests/ArtScraperTests",
+            exclude: ["Fixtures"]
         ),
     ]
 )

@@ -2,15 +2,18 @@ import SwiftUI
 
 struct ResultsView: View {
     @Bindable var store: AppStore
+    @Binding var showSidebar: Bool
+    @Binding var showPanel: Bool
     @State private var activityExpanded = false
     @State private var expandedItemID: FlexibleID?
-    @Namespace private var gridNamespace
 
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
                 statusHeader
-                Divider()
+                if !store.results.isEmpty || !store.allResults.isEmpty { filterBar }
+                if !store.warnings.isEmpty { warningBar }
+                if !store.hidden.isEmpty { hiddenBar }
                 if store.results.isEmpty { emptyState } else { resultsContent }
                 if activityExpanded { ActivityView(logs: store.logs) }
             }
@@ -18,7 +21,6 @@ struct ResultsView: View {
                 ExpandedGridStage(item: item) {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { expandedItemID = nil }
                 }
-                .matchedGeometryEffect(id: item.id, in: gridNamespace, isSource: true)
                 .zIndex(2)
                 .transition(.opacity)
             }
@@ -37,119 +39,204 @@ struct ResultsView: View {
         }
     }
 
-    private var statusHeader: some View {
-        HStack(spacing: 12) {
-            Button(action: SidebarCommands.toggle) {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 14, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Zobrazit nebo skrýt sidebar")
-            Divider().frame(height: 16)
-            if store.isSearching || store.isDownloading { ProgressView().controlSize(.small) }
-            Text(store.statusText).font(.headline)
-            if store.isSearching { ProgressView(value: store.progress).frame(maxWidth: 180) }
-            Spacer()
-            if !store.results.isEmpty {
-                Button(action: store.goBackInResearch) { Image(systemName: "arrow.uturn.backward") }
-                    .buttonStyle(.plain).help("Vrátit se v průzkumu")
-                Button(action: store.applyVisualSteering) { Image(systemName: "wand.and.stars") }
-                    .buttonStyle(.plain).help("Přerovnat podle směru a kánonu")
-                    .disabled(store.steeringPositiveIDs.isEmpty && store.canonIDs.isEmpty)
-                Button(action: store.buildAtlas) { Image(systemName: "map") }
-                    .buttonStyle(.plain).help("Vytvořit Coverage Atlas")
-            }
-            ElegantSlider(
-                value: $store.gridItemSize,
-                range: 140...360,
-                increment: 10,
-                accessibilityLabel: "Velikost mřížky"
-            )
-            .frame(width: 170)
-            .disabled(store.displayMode != .grid)
-            .opacity(store.displayMode == .grid ? 1 : 0.35)
-            HStack(spacing: 13) {
-                ForEach(ResultsDisplayMode.allCases) { mode in
-                    Button { store.displayMode = mode } label: {
-                        Image(systemName: mode.icon)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(store.displayMode == mode ? Color.accentColor : Color.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help(mode.title)
-                }
-            }
-            if !store.results.isEmpty {
-                Text("\(store.selectedIDs.count) z \(store.results.count)").foregroundStyle(.secondary)
-                Button("Vše", action: store.selectAll).buttonStyle(.link)
-                Button("Nic", action: store.deselectAll).buttonStyle(.link)
-            }
-            Divider().frame(height: 16)
-            Button(action: store.downloadSelected) {
-                Image(systemName: "arrow.down").font(.system(size: 14, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .help("Stáhnout vybrané")
-            .disabled(store.selectedIDs.isEmpty || store.isDownloading)
-            .keyboardShortcut("d", modifiers: .command)
-            Menu {
-                Button("Předat do Eagle", action: store.sendSelectedToEagle)
-                Button("Otevřít v PureRef", action: store.sendSelectedToPureRef)
-            } label: {
-                Image(systemName: "square.and.arrow.up").font(.system(size: 14, weight: .medium))
-            }
-            .menuStyle(.borderlessButton)
-            .help("Předat vybrané reference")
-            .disabled(store.selectedIDs.isEmpty || store.isDownloading)
-            Button(action: store.revealOutput) {
-                Image(systemName: "folder").font(.system(size: 14, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .help("Zobrazit složku")
-            Button { activityExpanded.toggle() } label: {
-                Image(systemName: "text.alignleft").font(.system(size: 14, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .help("Aktivita")
-        }.padding(.horizontal, 14).frame(height: 44)
+    private var title: String {
+        store.allResults.isEmpty && !store.isSearching && store.statusText == "Připraveno" ? "Hledání" : store.statusText
     }
 
+    private var statusHeader: some View {
+        HStack(spacing: 4) {
+            if !showSidebar {
+                IconButton(icon: "sidebar.left", title: "Zobrazit navigaci") { showSidebar = true }
+                    .padding(.leading, 64) // semafor okna
+            }
+            if store.isSearching || store.isDownloading { ProgressView().controlSize(.small).padding(.trailing, 4) }
+            Text(title).font(Studio.body).lineLimit(1).padding(.leading, 12)
+            if store.isSearching {
+                ProgressView(value: min(1, max(0, store.progress))).frame(maxWidth: 140).padding(.leading, 8)
+            }
+            Spacer(minLength: 8)
+            if store.displayMode == .grid && !store.results.isEmpty {
+                ElegantSlider(value: $store.gridItemSize, range: 140...360, increment: 10, accessibilityLabel: "Velikost mřížky")
+                    .frame(width: 130)
+                    .padding(.trailing, 8)
+            }
+            if !store.results.isEmpty {
+                ForEach(ResultsDisplayMode.allCases) { mode in
+                    IconButton(icon: mode.icon, title: mode.title, isOn: store.displayMode == mode) { store.displayMode = mode }
+                }
+            }
+            IconButton(icon: "arrow.uturn.backward", title: "Zpět na předchozí výsledky", action: store.goBackInResearch)
+                .disabled(!store.canGoBack)
+            IconButton(icon: "text.alignleft", title: "Aktivita", isOn: activityExpanded) { activityExpanded.toggle() }
+            if !showPanel {
+                IconButton(icon: "sparkles", title: "Zobrazit asistenta") { showPanel = true }
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: Studio.headerHeight)
+    }
+
+    private var filterBar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { filterControls; Spacer(minLength: 8); selectionControls }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) { filterControls }
+                HStack(spacing: 8) { selectionControls }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder private var filterControls: some View {
+        if store.hasEvidence {
+            Picker("Doložení autorství", selection: $store.evidenceFilter) {
+                ForEach(EvidenceFilter.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
+        if store.hasSimilar {
+            Picker("Původ", selection: $store.originFilter) {
+                ForEach(ResultOrigin.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
+        // Celkový počet je v záhlaví; tady jen výběr nebo zúžení filtrem.
+        if !store.selectedIDs.isEmpty || store.results.count != store.allResults.count {
+            Text(store.selectedIDs.isEmpty ? store.countText : "Vybráno \(store.selectedIDs.count) z \(store.results.count)")
+                .font(Studio.small).foregroundStyle(Studio.textSecondary).lineLimit(1).fixedSize()
+        }
+    }
+
+    @ViewBuilder private var selectionControls: some View {
+        if store.selectedIDs.isEmpty {
+            Button("Vybrat vše", action: store.selectAll).buttonStyle(StudioButtonStyle())
+        } else {
+            Button("Zrušit výběr", action: store.deselectAll).buttonStyle(StudioButtonStyle())
+            Button("Najít podobné", action: store.findSimilarToSelected)
+                .buttonStyle(StudioButtonStyle())
+                .disabled(store.isSearching)
+                .help("Vizuální hledání podle vybraných obrazů (nejvýš 8)")
+            Button("Stáhnout", action: store.downloadSelected)
+                .buttonStyle(StudioButtonStyle(prominent: true))
+                .disabled(store.isDownloading)
+                .keyboardShortcut("d", modifiers: .command)
+        }
+        Menu {
+            Button("Předat do Eagle", action: store.sendSelectedToEagle).disabled(store.selectedIDs.isEmpty)
+            Button("Otevřít v PureRef", action: store.sendSelectedToPureRef).disabled(store.selectedIDs.isEmpty)
+            Divider()
+            Button("Přerovnat podle vzorů", action: store.applyVisualSteering)
+                .disabled(store.steeringPositiveIDs.isEmpty && store.canonIDs.isEmpty)
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 32, height: 32)
+        .accessibilityLabel("Další akce")
+    }
+
+    private var hiddenBar: some View {
+        HStack(spacing: 8) {
+            Text("Skryto asistentem: \(store.hidden.count). \(Set(store.hidden.values).filter { !$0.isEmpty }.sorted().joined(separator: ", "))")
+                .lineLimit(2)
+            Spacer()
+            Button("Zobrazit", action: store.showHidden).buttonStyle(StudioButtonStyle())
+        }
+        .font(Studio.small)
+        .padding(.horizontal, 24).padding(.bottom, 8)
+    }
+
+    private var warningBar: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(store.warnings, id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer()
+            Button { store.warnings = [] } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain).accessibilityLabel("Zavřít upozornění")
+        }
+        .font(.callout)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(Color.orange.opacity(0.1))
+    }
+
+    private func iconButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 14, weight: .medium)).frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    private static let examples = ["Luc Tuymans", "Michaël Borremans", "Peter Doig", "Wilhelm Sasnal"]
+
     private var emptyState: some View {
-        ContentUnavailableView {
-            Label("Najděte vizuální reference", systemImage: "photo.on.rectangle.angled")
-        } description: {
-            Text("Zadejte umělce nebo Pinterest URL. Výsledky se objeví v nativní galerii.")
-        } actions: {
-            Button("Spustit hledání", action: store.startSearch).disabled(!store.canSearch)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(emptyTitle).font(Studio.hero).tracking(-0.6)
+            Text(emptyText).font(Studio.body).foregroundStyle(Studio.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if store.allResults.isEmpty && !store.isSearching {
+                VStack(alignment: .leading, spacing: 0) {
+                    if store.mode == .text {
+                        ForEach(Self.examples, id: \.self) { name in
+                            SuggestionRow(title: name) {
+                                store.query = name
+                                store.isArtist = true
+                                store.startSearch()
+                            }
+                        }
+                    } else {
+                        SuggestionRow(title: "Vybrat obrázek z disku", action: store.addVisualImages)
+                    }
+                }
+                .padding(.top, 8)
+                .padding(.leading, -12)
+            }
+        }
+        .frame(width: 390, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var emptyTitle: String {
+        if store.isSearching { return "Hledám" }
+        if !store.allResults.isEmpty { return "Filtr nic nepustil" }
+        return store.mode == .image ? "Hledejte podle obrazu" : "Hledejte podle jména"
+    }
+
+    private var emptyText: String {
+        if store.isSearching { return "Výsledky se ukážou po seřazení." }
+        if !store.allResults.isEmpty { return "Uvolněte filtr doložení nebo kvality vlevo." }
+        return store.mode == .image
+            ? "Přidejte obraz, vlevo případně označte výřez a spusťte hledání."
+            : "Zadejte umělce, téma nebo adresu nástěnky do pole dole."
     }
 
     private var grid: some View {
-        ScrollView {
-            JustifiedGridLayout(targetRowHeight: store.gridItemSize * 0.78, spacing: 14) {
-                ForEach(store.results) { item in
-                    FocusableGridCard(
-                        item: item,
-                        selected: store.selectedIDs.contains(item.id),
-                        isExpanded: expandedItemID == item.id,
-                        toggleSelection: { store.toggle(item) },
-                        open: {
-                            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                                expandedItemID = expandedItemID == item.id ? nil : item.id
+        GeometryReader { geometry in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(JustifiedRows.build(store.results, width: geometry.size.width - 44,
+                                                targetHeight: store.gridItemSize * 0.78, spacing: 14)) { row in
+                        HStack(spacing: 14) {
+                            ForEach(row.items) { item in
+                                FocusableGridCard(
+                                    item: item,
+                                    selected: store.selectedIDs.contains(item.id),
+                                    store: store,
+                                    open: { withAnimation(.easeOut(duration: 0.18)) { expandedItemID = item.id } }
+                                )
+                                .frame(width: item.tileAspectRatio * row.height, height: row.height)
                             }
-                        },
-                        discard: { store.discardUnloadable(item.id) }
-                    )
-                    .tileAspectRatio(item.tileAspectRatio)
-                    .matchedGeometryEffect(id: item.id, in: gridNamespace, isSource: expandedItemID != item.id)
-                    .opacity(expandedItemID == nil || expandedItemID == item.id ? 1 : 0.24)
-                    .scaleEffect(expandedItemID == nil || expandedItemID == item.id ? 1 : 0.96)
+                        }
+                    }
                 }
+                .padding(22)
             }
-            .animation(.spring(response: 0.38, dampingFraction: 0.88), value: store.gridItemSize)
-            .animation(.spring(response: 0.42, dampingFraction: 0.86), value: expandedItemID)
-            .padding(22)
         }
     }
 
@@ -220,13 +307,6 @@ struct ResultsView: View {
     }
 }
 
-private extension MediaItem {
-    var tileAspectRatio: CGFloat {
-        guard let resolution, resolution.count >= 2, resolution[1] > 0 else { return 1 }
-        return CGFloat(resolution[0]) / CGFloat(resolution[1])
-    }
-}
-
 /// Načte první funkční URL ze seznamu; když selžou všechny, ohlásí to a
 /// nadřazený view kartu odstraní (žádné šedé placeholder dlaždice).
 private struct FallbackAsyncImage: View {
@@ -264,37 +344,79 @@ private extension MediaItem {
 private struct FocusableGridCard: View {
     let item: MediaItem
     let selected: Bool
-    let isExpanded: Bool
-    let toggleSelection: () -> Void
+    @Bindable var store: AppStore
     let open: () -> Void
-    let discard: () -> Void
     @State private var hovered = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            FallbackAsyncImage(urls: item.displayURLs, onUnloadable: discard)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.quaternary)
+            FallbackAsyncImage(urls: item.displayURLs, onUnloadable: { store.discardUnloadable(item.id) })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.quaternary)
 
-            if hovered || selected {
-                Button(action: toggleSelection) {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(selected ? Color.accentColor : .primary)
-                        .shadow(radius: 3)
-                }
-                .buttonStyle(.plain)
-                .padding(9)
+            Button { store.toggle(item) } label: {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(selected ? Studio.surface : .white, selected ? Studio.text : .clear)
+                    .shadow(radius: 3)
+                    .padding(9)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(hovered || selected ? 1 : 0)
+            .accessibilityLabel(selected ? "Zrušit výběr" : "Vybrat")
+        }
+        .overlay(alignment: .bottomLeading) {
+            if hovered, let size = item.sizeLabel {
+                Text(size)
+                    .font(.system(size: 10, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.black.opacity(0.68), in: .rect(cornerRadius: 5))
+                    .padding(6)
             }
         }
-        .clipShape(.rect(cornerRadius: isExpanded ? 2 : 10))
+        .clipShape(.rect(cornerRadius: 8))
         .overlay {
-            RoundedRectangle(cornerRadius: isExpanded ? 2 : 10)
-                .stroke(selected ? Color.accentColor : ArtScraperTheme.cardBorder.opacity(hovered ? 1 : 0.62), lineWidth: selected ? 2 : 1)
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(selected ? Studio.text : Studio.outline.opacity(hovered ? 1 : 0.62), lineWidth: selected ? 3 : 1)
         }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .onTapGesture(perform: open)
+        .contextMenu { ItemMenu(item: item, store: store) }
+        .focusable()
+        .onKeyPress(.return) { open(); return .handled }
+        .onKeyPress(.space) { store.toggle(item); return .handled }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction { open() }
+        .accessibilityLabel([item.displayTitle, item.evidence?.title].compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+private extension MediaItem {
+    var sizeLabel: String? {
+        guard let dimensions else { return nil }
+        guard let fileBytes else { return dimensions }
+        return "\(dimensions), \(ByteCountFormatter.string(fromByteCount: Int64(fileBytes), countStyle: .file))"
+    }
+}
+
+private struct ItemMenu: View {
+    let item: MediaItem
+    @Bindable var store: AppStore
+
+    var body: some View {
+        Button(store.selectedIDs.contains(item.id) ? "Zrušit výběr" : "Vybrat") { store.toggle(item) }
+        Button("Náhled") { store.selectedPreview = item }
+        Button("Hledat z tohoto obrazu") { store.pivotVisualSearch(from: item) }
+        Divider()
+        Button(store.steeringPositiveIDs.contains(item.id) ? "Odebrat pozitivní směr" : "Více tímto směrem") { store.togglePositiveSteering(item) }
+        Button(store.steeringNegativeIDs.contains(item.id) ? "Odebrat negativní směr" : "Méně tímto směrem") { store.toggleNegativeSteering(item) }
+        Button(store.canonIDs.contains(item.id) ? "Odebrat z vizuálního kánonu" : "Přidat do vizuálního kánonu") { store.toggleCanon(item) }
+        Divider()
+        Button("Zdroj a důvěryhodnost") { store.selectedInspection = item }
+        if item.sourceURL != nil { Button("Otevřít původ") { store.openSource(item) } }
     }
 }
 
@@ -347,31 +469,13 @@ private struct MediaCard: View {
                 }
                 .padding(9)
             }
-            // Procenta vizuální shody (visual search re-ranking) — tenký bílý font bez pozadí.
-            if let pct = item.matchPercent {
-                Text(String(format: "%.0f%%", pct))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(6)
-            }
         }
         .clipShape(.rect(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.accentColor : ArtScraperTheme.cardBorder.opacity(isHovered ? 1 : 0.62), lineWidth: selected ? 2 : 1) }
+        .overlay { RoundedRectangle(cornerRadius: 8).stroke(selected ? Studio.text : Studio.outline.opacity(isHovered ? 1 : 0.62), lineWidth: selected ? 2 : 1) }
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(perform: preview)
-        .contextMenu { researchMenu; Button(selected ? "Vyřadit" : "Vybrat", action: toggle); Button("Náhled", action: preview) }
-    }
-
-    @ViewBuilder private var researchMenu: some View {
-        Button(store.steeringPositiveIDs.contains(item.id) ? "Odebrat pozitivní směr" : "Více tímto směrem") { store.togglePositiveSteering(item) }
-        Button(store.steeringNegativeIDs.contains(item.id) ? "Odebrat negativní směr" : "Méně tímto směrem") { store.toggleNegativeSteering(item) }
-        Button(store.canonIDs.contains(item.id) ? "Odebrat z vizuálního kánonu" : "Přidat do vizuálního kánonu") { store.toggleCanon(item) }
-        Divider()
-        Button("Hledat z tohoto obrazu") { store.pivotVisualSearch(from: item) }
-        Button("Zdroj a důvěryhodnost") { store.selectedInspection = item }
-        if item.sourceURL != nil { Button("Otevřít původ", action: { store.openSource(item) }) }
+        .contextMenu { ItemMenu(item: item, store: store) }
     }
 }
 
@@ -397,7 +501,7 @@ private struct LargePreviewCard: View {
         }
         .padding(14)
         .background(.regularMaterial, in: .rect(cornerRadius: 16))
-        .contextMenu { Button("Více tímto směrem") { store.togglePositiveSteering(item) }; Button("Hledat z tohoto obrazu") { store.pivotVisualSearch(from: item) }; Button("Zdroj a důvěryhodnost") { store.selectedInspection = item } }
+        .contextMenu { ItemMenu(item: item, store: store) }
     }
 }
 
@@ -419,11 +523,30 @@ private struct MediaListRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: preview)
-        .contextMenu { Button("Více tímto směrem") { store.togglePositiveSteering(item) }; Button("Méně tímto směrem") { store.toggleNegativeSteering(item) }; Button("Hledat z tohoto obrazu") { store.pivotVisualSearch(from: item) }; Button("Zdroj a důvěryhodnost") { store.selectedInspection = item }; Button(selected ? "Vyřadit" : "Vybrat", action: toggle) }
+        .contextMenu { ItemMenu(item: item, store: store) }
     }
 }
 
 private struct ActivityView: View {
     let logs: [String]
-    var body: some View { ScrollViewReader { proxy in ScrollView { LazyVStack(alignment: .leading, spacing: 4) { ForEach(Array(logs.enumerated()), id: \.offset) { index, line in Text(line).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).id(index) } }.frame(maxWidth: .infinity, alignment: .leading).padding(12) }.frame(height: 150).background(ArtScraperTheme.activityBackground).onChange(of: logs.count) { _, count in if count > 0 { proxy.scrollTo(count - 1) } } } }
+    var body: some View { ScrollViewReader { proxy in ScrollView { LazyVStack(alignment: .leading, spacing: 4) { ForEach(Array(logs.enumerated()), id: \.offset) { index, line in Text(line).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).id(index) } }.frame(maxWidth: .infinity, alignment: .leading).padding(12) }.frame(height: 150).background(Studio.nav).onChange(of: logs.count) { _, count in if count > 0 { proxy.scrollTo(count - 1) } } } }
+}
+
+private struct SuggestionRow: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(Studio.body)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(hovered ? Studio.outlineFaint : .clear, in: .rect(cornerRadius: 10))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
 }

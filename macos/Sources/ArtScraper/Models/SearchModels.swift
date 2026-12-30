@@ -1,25 +1,38 @@
 import Foundation
 
-enum SearchMode: String, CaseIterable, Identifiable, Codable {
-    case artist
-    case scrape
-    case visual
+enum SearchMode: String, CaseIterable, Identifiable, Sendable {
+    case text
+    case image
+
+    var id: String { rawValue }
+    var title: String { self == .text ? "Jméno nebo text" : "Obrázek" }
+}
+
+enum EvidenceFilter: String, CaseIterable, Identifiable, Sendable {
+    case all, noUncertain, confirmedOnly
 
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .artist: "Umělec"
-        case .scrape: "Pinterest URL"
-        case .visual: "Vizuálně"
+        case .all: "Všechny"
+        case .noUncertain: "Bez nejistých"
+        case .confirmedOnly: "Jen doložené"
         }
     }
-    var icon: String {
+    var minimum: Evidence {
         switch self {
-        case .artist: "person.crop.rectangle.stack"
-        case .scrape: "link"
-        case .visual: "photo.badge.magnifyingglass"
+        case .all: .uncertain
+        case .noUncertain: .probable
+        case .confirmedOnly: .confirmed
         }
     }
+}
+
+/// Referenční obrázek pro hledání; každý má vlastní výřez.
+struct VisualReference: Identifiable, Hashable, Sendable {
+    let url: URL
+    var crop: CropRect = .full
+    var id: URL { url }
 }
 
 enum ResultsDisplayMode: String, CaseIterable, Identifiable {
@@ -47,7 +60,7 @@ enum ResultsDisplayMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct MediaItem: Codable, Identifiable, Hashable {
+struct MediaItem: Codable, Identifiable, Hashable, Sendable {
     let id: FlexibleID
     let src: URL
     var alt: String?
@@ -61,6 +74,17 @@ struct MediaItem: Codable, Identifiable, Hashable {
     /// 0.0 = identické, ~0.3 = duplikát, ~0.5–0.8 = příbuzné, >1.0 = nesouvisející.
     var matchScore: Double?
     var thumbnail: URL?
+    /// Delší popis pinu (pro filtraci).
+    var details: String?
+    /// Doložení autorství u hledání podle jména.
+    var evidence: Evidence?
+    var note: String?
+    /// Nalezeno podle vzhledu k vybraným obrazům, autorství nedokládá.
+    var isSimilar = false
+    /// Velikost originálu v bajtech (ze sondy).
+    var fileBytes: Int?
+    /// `resolution` platí pro originál, ne pro zmenšenou kopii.
+    var sizeVerified = false
 
     var dimensions: String? {
         guard let resolution, resolution.count >= 2 else { return nil }
@@ -84,14 +108,6 @@ struct MediaItem: Codable, Identifiable, Hashable {
         return URL(string: replaced) ?? url
     }
 
-    /// Procentuální vizuální shoda (0–100 %), normalizovaná pro zobrazení.
-    /// distance ≤ 0.3 → ~100 %, ≥ 1.2 → ~0 %.
-    var matchPercent: Double? {
-        guard let matchScore else { return nil }
-        let clamped = max(0, min(1.2, matchScore))
-        return (1.0 - clamped / 1.2) * 100
-    }
-
     var displayTitle: String {
         let candidate = title ?? alt
         return candidate?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? candidate! : "Bez popisu"
@@ -101,11 +117,11 @@ struct MediaItem: Codable, Identifiable, Hashable {
         [origin, link].compactMap { $0 }.compactMap(URL.init(string:)).first
     }
 
-    private enum CodingKeys: String, CodingKey { case id, src, alt, title, source, resolution, origin, domain, link, matchScore, thumbnail }
+    private enum CodingKeys: String, CodingKey { case id, src, alt, title, source, resolution, origin, domain, link, matchScore, thumbnail, details }
 
-    init(id: FlexibleID, src: URL, alt: String? = nil, title: String? = nil, source: String? = nil, resolution: [Int]? = nil, origin: String? = nil, domain: String? = nil, link: String? = nil, matchScore: Double? = nil, thumbnail: URL? = nil) {
+    init(id: FlexibleID, src: URL, alt: String? = nil, title: String? = nil, source: String? = nil, resolution: [Int]? = nil, origin: String? = nil, domain: String? = nil, link: String? = nil, matchScore: Double? = nil, thumbnail: URL? = nil, details: String? = nil) {
         self.id = id; self.src = src; self.alt = alt; self.title = title; self.source = source
-        self.resolution = resolution; self.origin = origin; self.domain = domain; self.link = link; self.matchScore = matchScore; self.thumbnail = thumbnail
+        self.resolution = resolution; self.origin = origin; self.domain = domain; self.link = link; self.matchScore = matchScore; self.thumbnail = thumbnail; self.details = details
     }
 
     init(from decoder: Decoder) throws {
@@ -120,6 +136,7 @@ struct MediaItem: Codable, Identifiable, Hashable {
         link = try c.decodeIfPresent(String.self, forKey: .link)
         thumbnail = try c.decodeIfPresent(URL.self, forKey: .thumbnail)
         matchScore = try c.decodeIfPresent(Double.self, forKey: .matchScore)
+        details = try c.decodeIfPresent(String.self, forKey: .details)
         if let values = try? c.decode([Int].self, forKey: .resolution) {
             resolution = values
         } else if let object = try? c.decode(Resolution.self, forKey: .resolution), let x = object.x, let y = object.y {
@@ -137,10 +154,6 @@ enum VisualCombinationMode: String, CaseIterable, Identifiable {
     var help: String { self == .any ? "Výsledek stačí podobný jedné referenci." : "Výsledek musí obstát napříč všemi referencemi." }
 }
 
-enum ProvenanceGrade: String {
-    case primary = "Primární zdroj", repost = "Repost / sociální síť", unknown = "Neověřeno"
-}
-
 struct ResearchCluster: Identifiable {
     let id: String
     let title: String
@@ -148,7 +161,7 @@ struct ResearchCluster: Identifiable {
     let confidence: String
 }
 
-struct FlexibleID: Codable, Hashable, CustomStringConvertible {
+struct FlexibleID: Codable, Hashable, Sendable, CustomStringConvertible {
     let value: String
     var description: String { value }
 
@@ -160,56 +173,4 @@ struct FlexibleID: Codable, Hashable, CustomStringConvertible {
         else if let number = try? container.decode(Int.self) { value = String(number) }
         else { throw DecodingError.typeMismatch(String.self, .init(codingPath: decoder.codingPath, debugDescription: "Expected string or integer ID")) }
     }
-}
-
-struct SearchRequest: Encodable {
-    let mode: String
-    let name: String?
-    let query: String?
-    let chips: [String]
-    let count: Int
-    let minW: Int
-    let minH: Int
-    let minMp: Double
-    let sources: [String]
-    let dedup: Bool
-    let relevanceStrictness: Int
-    let excludeAi: Bool
-    let kwInclude: String
-    let kwExclude: String
-
-    enum CodingKeys: String, CodingKey {
-        case mode, name, query, chips, count, sources, dedup
-        case minW = "min_w", minH = "min_h", minMp = "min_mp"
-        case relevanceStrictness = "relevance_strictness", excludeAi = "exclude_ai"
-        case kwInclude = "kw_include", kwExclude = "kw_exclude"
-    }
-}
-
-struct JobResponse: Decodable { let jobId: String; enum CodingKeys: String, CodingKey { case jobId = "job_id" } }
-struct PreviewResponse: Decodable { let images: [MediaItem]; let count: Int }
-struct DownloadRequest: Encodable {
-    let previewJobId: String
-    let selectedIds: [String]
-    let output: String
-    enum CodingKeys: String, CodingKey { case previewJobId = "preview_job_id", selectedIds = "selected_ids", output }
-}
-
-struct LoginStatus: Decodable {
-    let loggedIn: Bool
-    let savedEmail: String
-    let autoLoginAvailable: Bool
-    enum CodingKeys: String, CodingKey {
-        case loggedIn = "logged_in", savedEmail = "saved_email", autoLoginAvailable = "auto_login_available"
-    }
-}
-
-struct StreamEvent: Decodable {
-    let type: String
-    let text: String?
-    let status: String?
-    let count: Int?
-    let pct: Int?
-    let found: Int?
-    let images: [MediaItem]?
 }
