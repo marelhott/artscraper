@@ -16,28 +16,32 @@ struct NavSidebar: View {
             .padding(.leading, 8)
             .padding(.bottom, 8)
 
-            section("Hledat")
             item("Jméno nebo text", icon: "text.magnifyingglass", selected: store.mode == .text) { store.mode = .text }
             item("Obrázek", icon: "photo", selected: store.mode == .image) { store.mode = .image }
 
-            section("Sbírka")
-            item("Stažené soubory", icon: "folder", action: store.revealOutput)
-            item("Atlas výsledků", icon: "square.grid.2x2", action: store.buildAtlas)
-                .disabled(store.results.isEmpty || store.isSearching)
+            Rectangle().fill(Studio.outlineFaint).frame(height: 1).padding(.top, 8)
+            SettingsPanel(store: store)
+            Rectangle().fill(Studio.outlineFaint).frame(height: 1).padding(.bottom, 6)
 
-            section("Spravovat")
-            item(auth.isLoggedIn ? "Pinterest: přihlášeno" : "Přihlásit k Pinterestu", icon: "person.crop.circle") {
-                guard !auth.isLoggedIn else { return }
-                auth.isLoginSheetPresented = true
-                PinterestLoginWindowController.shared.show()
-            }
-            SettingsLink { NavRow(title: "Nastavení", icon: "gearshape", selected: false) }
-                .buttonStyle(.plain)
-
-            Spacer()
-            IconButton(icon: appearanceMode == "dark" ? "sun.max" : "moon",
-                       title: appearanceMode == "dark" ? "Přepnout na světlý režim" : "Přepnout na tmavý režim") {
-                appearanceMode = appearanceMode == "dark" ? "light" : "dark"
+            HStack(spacing: 2) {
+                IconButton(icon: "folder", title: "Stažené soubory", action: store.revealOutput)
+                IconButton(icon: "square.grid.2x2", title: "Atlas výsledků", action: store.buildAtlas)
+                    .disabled(store.results.isEmpty || store.isSearching)
+                IconButton(icon: auth.isLoggedIn ? "person.crop.circle.badge.checkmark" : "person.crop.circle",
+                           title: auth.isLoggedIn ? "Pinterest: přihlášeno" : "Přihlásit k Pinterestu") {
+                    guard !auth.isLoggedIn else { return }
+                    auth.isLoginSheetPresented = true
+                    PinterestLoginWindowController.shared.show()
+                }
+                SettingsLink {
+                    Image(systemName: "gearshape").foregroundStyle(Studio.textSecondary).frame(width: 32, height: 32).contentShape(Circle())
+                }
+                .buttonStyle(.plain).help("Nastavení").accessibilityLabel("Nastavení")
+                Spacer()
+                IconButton(icon: appearanceMode == "dark" ? "sun.max" : "moon",
+                           title: appearanceMode == "dark" ? "Přepnout na světlý režim" : "Přepnout na tmavý režim") {
+                    appearanceMode = appearanceMode == "dark" ? "light" : "dark"
+                }
             }
         }
         .padding(.horizontal, 8)
@@ -47,16 +51,6 @@ struct NavSidebar: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Studio.nav)
         .task { await auth.checkLoginStatus() }
-    }
-
-    private func section(_ title: String) -> some View {
-        Text(title)
-            .font(Studio.small)
-            .foregroundStyle(Studio.textSecondary)
-            .padding(.horizontal, 8)
-            .padding(.top, 16)
-            .padding(.bottom, 4)
-            .accessibilityAddTraits(.isHeader)
     }
 
     private func item(_ title: String, icon: String, selected: Bool = false, action: @escaping () -> Void) -> some View {

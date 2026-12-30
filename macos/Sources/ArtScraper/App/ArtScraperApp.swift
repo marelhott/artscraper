@@ -4,15 +4,22 @@ import SwiftUI
 @main
 struct ArtScraperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var store = AppStore()
+    @State private var store: AppStore
+    @State private var assistant: AssistantStore
+
+    init() {
+        let store = AppStore()
+        _store = State(initialValue: store)
+        _assistant = State(initialValue: AssistantStore(host: store))
+    }
 
     var body: some Scene {
         WindowGroup("ArtScraper", id: "main") {
-            ContentView(store: store)
-                .frame(minWidth: 1040, minHeight: 680)
+            ContentView(store: store, assistant: assistant)
+                .frame(minWidth: 1100, minHeight: 680)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1360, height: 860)
+        .defaultSize(width: 1440, height: 860)
         .commands {
             CommandGroup(after: .newItem) {
                 Button("Spustit hledání") { store.startSearch() }
@@ -25,8 +32,8 @@ struct ArtScraperApp: App {
         }
 
         Settings {
-            SettingsView(store: store)
-                .frame(width: 520, height: 430)
+            SettingsView(store: store, assistant: assistant)
+                .frame(width: 520, height: 560)
         }
     }
 }

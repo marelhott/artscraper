@@ -13,6 +13,7 @@ struct ResultsView: View {
                 statusHeader
                 if !store.results.isEmpty || !store.allResults.isEmpty { filterBar }
                 if !store.warnings.isEmpty { warningBar }
+                if !store.hidden.isEmpty { hiddenBar }
                 if store.results.isEmpty { emptyState } else { resultsContent }
                 if activityExpanded { ActivityView(logs: store.logs) }
             }
@@ -68,7 +69,7 @@ struct ResultsView: View {
                 .disabled(!store.canGoBack)
             IconButton(icon: "text.alignleft", title: "Aktivita", isOn: activityExpanded) { activityExpanded.toggle() }
             if !showPanel {
-                IconButton(icon: "slider.horizontal.3", title: "Zobrazit nastavení hledání") { showPanel = true }
+                IconButton(icon: "sparkles", title: "Zobrazit asistenta") { showPanel = true }
             }
         }
         .padding(.horizontal, 12)
@@ -137,6 +138,17 @@ struct ResultsView: View {
         .accessibilityLabel("Další akce")
     }
 
+    private var hiddenBar: some View {
+        HStack(spacing: 8) {
+            Text("Asistent skryl \(store.hidden.count) obrazů: \(Set(store.hidden.values).filter { !$0.isEmpty }.sorted().joined(separator: ", "))")
+                .lineLimit(2)
+            Spacer()
+            Button("Zobrazit", action: store.showHidden).buttonStyle(StudioButtonStyle())
+        }
+        .font(Studio.small)
+        .padding(.horizontal, 24).padding(.bottom, 8)
+    }
+
     private var warningBar: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -198,9 +210,9 @@ struct ResultsView: View {
 
     private var emptyText: String {
         if store.isSearching { return "Výsledky se ukážou po seřazení." }
-        if !store.allResults.isEmpty { return "Uvolněte filtr doložení nebo kvality vpravo." }
+        if !store.allResults.isEmpty { return "Uvolněte filtr doložení nebo kvality vlevo." }
         return store.mode == .image
-            ? "Přidejte obraz, vpravo případně označte výřez a spusťte hledání."
+            ? "Přidejte obraz, vlevo případně označte výřez a spusťte hledání."
             : "Zadejte umělce, téma nebo adresu nástěnky do pole dole."
     }
 

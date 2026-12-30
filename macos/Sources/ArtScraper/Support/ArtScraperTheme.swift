@@ -15,8 +15,8 @@ enum Studio {
     static let outlineFaint = dynamic(0x1C1C1C, 0x262626, lightAlpha: 0.06)
     static let selection = dynamic(0x1C1C1C, 0xD4D4D4, lightAlpha: 0.08, darkAlpha: 0.10)
 
-    static let sidebarWidth: CGFloat = 220
-    static let panelWidth: CGFloat = 300
+    static let sidebarWidth: CGFloat = 264
+    static let assistantWidth: CGFloat = 320
     static let headerHeight: CGFloat = 64
     static let radius: CGFloat = 12
 

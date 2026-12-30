@@ -46,6 +46,10 @@ final class AppStore {
     var evidenceFilter: EvidenceFilter = .all { didSet { save(evidenceFilter.rawValue, "evidenceFilter"); refreshResults() } }
     var originFilter: ResultOrigin = .all { didSet { refreshResults() } }
     var quality = QualityFilter() { didSet { if quality != oldValue { saveQuality(); refreshResults() } } }
+    /// Skryté asistentem, s důvodem.
+    private(set) var hidden: [FlexibleID: String] = [:] { didSet { refreshResults() } }
+    /// Stálé číslo obrazu pro rozhovor s asistentem.
+    private var numbers: [FlexibleID: Int] = [:]
     /// Kolik originálů ještě čeká na zjištění rozměrů.
     private(set) var checkingSizes = 0
     private var probeTask: Task<Void, Never>?
@@ -91,7 +95,7 @@ final class AppStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         restore()
-        serpKey = defaults === UserDefaults.standard ? Keychain.serpKey() : ""
+        serpKey = defaults === UserDefaults.standard ? Keychain.read(.serp) : ""
     }
 
     // MARK: - Odvozené
@@ -202,6 +206,8 @@ final class AppStore {
         if !keepResults {
             allResults = []
             selectedIDs = []
+            hidden = [:]
+            numbers = [:]
             resetResearch()
             originFilter = .all
             // Atlas pro nové výsledky ještě neexistuje; ukázat je rovnou.
@@ -305,6 +311,26 @@ final class AppStore {
         allResults = updated
     }
 
+    // MARK: - Asistent
+
+    func waitForSearch() async { await searchTask?.value }
+
+    func number(for id: FlexibleID) -> Int {
+        if let known = numbers[id] { return known }
+        numbers[id] = numbers.count + 1
+        return numbers.count
+    }
+
+    func id(for number: Int) -> FlexibleID? { numbers.first { $0.value == number }?.key }
+
+    func hide(_ ids: [FlexibleID], reason: String) {
+        var updated = hidden
+        for id in ids { updated[id] = reason }
+        hidden = updated
+    }
+
+    func showHidden() { hidden = [:] }
+
     // MARK: - Zobrazení výsledků
 
     private func refreshResults() {
@@ -318,6 +344,7 @@ final class AppStore {
             // Podobné nemají doložení, filtr doložení se jich netýká.
             items = items.filter { $0.isSimilar || ($0.evidence ?? .confirmed) >= evidenceFilter.minimum }
         }
+        if !hidden.isEmpty { items = items.filter { hidden[$0.id] == nil } }
         items = quality.apply(items, checking: checkingSizes > 0)
         results = items
         selectedIDs.formIntersection(Set(items.map(\.id)))
@@ -342,6 +369,8 @@ final class AppStore {
         query = snapshot.query
         references = snapshot.references
         originFilter = .all
+        hidden = [:]
+        numbers = [:]
         allResults = snapshot.results
         selectedIDs = snapshot.selected.intersection(Set(results.map(\.id)))
         warnings = []
@@ -572,7 +601,7 @@ final class AppStore {
     }
 
     func saveSerpKey() {
-        if !Keychain.setSerpKey(serpKey) { errorMessage = "Klíč se nepodařilo uložit do Klíčenky." }
+        if !Keychain.write(serpKey, to: .serp) { errorMessage = "Klíč se nepodařilo uložit do Klíčenky." }
     }
 
     private func present(_ error: Error) {

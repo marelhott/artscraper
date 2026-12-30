@@ -250,3 +250,60 @@ final class LiveProbeTests: XCTestCase {
         XCTAssertGreaterThan(matching, 8)
     }
 }
+
+private final class Script: @unchecked Sendable {
+    var replies: [(String, Int)]
+    var bodies: [[String: Any]] = []
+    init(_ replies: [(String, Int)]) { self.replies = replies }
+    var transport: OpenRouter.Transport {
+        { request in
+            self.bodies.append(try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any])
+            let next = self.replies.removeFirst()
+            return (Data(next.0.utf8), next.1)
+        }
+    }
+}
+
+@MainActor private final class FakeHost: AssistantHost {
+    var assistantContext = "test"
+    var calls: [OpenRouter.ToolCall] = []
+    func perform(_ call: OpenRouter.ToolCall) async -> ToolOutput {
+        calls.append(call)
+        return ToolOutput(text: "ok", images: [("#1 obraz", Data([1, 2, 3]))])
+    }
+}
+
+@MainActor final class AssistantTests: XCTestCase {
+    private let toolCall = #"{"choices":[{"message":{"role":"assistant","content":null,"reasoning_details":[{"x":1}],"tool_calls":[{"id":"c1","type":"function","function":{"name":"hide_results","arguments":"{\"numbers\":[2],\"reason\":\"foto\"}"}}]}}],"usage":{"cost":0.01}}"#
+    private let answer = #"{"choices":[{"message":{"role":"assistant","content":"Hotovo."}}],"usage":{"cost":0.002}}"#
+
+    private func store(_ script: Script, _ host: FakeHost) -> AssistantStore {
+        let store = AssistantStore(host: host, defaults: UserDefaults(suiteName: UUID().uuidString)!, transport: script.transport)
+        store.key = "test"
+        return store
+    }
+
+    func testToolLoopReturnsResultAndImages() async {
+        let script = Script([(toolCall, 200), (answer, 200)]), host = FakeHost()
+        let assistant = store(script, host)
+        assistant.send("skryj fotky")
+        await assistant.waitUntilIdle()
+        XCTAssertEqual(host.calls.first?.name, "hide_results")
+        XCTAssertEqual(assistant.messages.last?.text, "Hotovo.")
+        XCTAssertEqual(assistant.cost, 0.012, accuracy: 0.0001)
+        let sent = script.bodies[1]["messages"] as! [[String: Any]]
+        XCTAssertEqual(sent.map { $0["role"] as! String }, ["system", "user", "assistant", "tool", "user"])
+        XCTAssertNotNil(sent[2]["reasoning_details"], "zpráva modelu se vrací beze změny")
+    }
+
+    func testErrorIsShownAndHistoryStaysUsable() async {
+        let script = Script([(#"{"error":{"message":"x"}}"#, 401), (answer, 200)]), host = FakeHost()
+        let assistant = store(script, host)
+        assistant.send("a")
+        await assistant.waitUntilIdle()
+        XCTAssertEqual(assistant.messages.last?.role, .error)
+        assistant.send("b")
+        await assistant.waitUntilIdle()
+        XCTAssertEqual((script.bodies[1]["messages"] as! [[String: Any]]).count, 2)
+    }
+}

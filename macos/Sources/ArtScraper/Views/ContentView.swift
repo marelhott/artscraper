@@ -2,12 +2,13 @@ import SwiftUI
 
 struct ContentView: View {
     @Bindable var store: AppStore
+    @Bindable var assistant: AssistantStore
     /// Pinterest visual-search login (nezávislý na backend session).
     @State private var visualAuth = PinterestAuthStore.shared
     @AppStorage("appearanceMode") private var appearanceMode = "light"
 
     @AppStorage("showSidebar") private var showSidebar = true
-    @AppStorage("showSettingsPanel") private var showPanel = true
+    @AppStorage("showAssistant") private var showPanel = true
 
     private var usesDarkAppearance: Bool { appearanceMode == "dark" }
 
@@ -24,7 +25,7 @@ struct ContentView: View {
             .background(Studio.surface)
             if showPanel {
                 Rectangle().fill(Studio.outlineFaint).frame(width: 1)
-                SettingsPanel(store: store, isVisible: $showPanel)
+                AssistantPanel(assistant: assistant, isVisible: $showPanel)
             }
         }
         .ignoresSafeArea(.container, edges: .top)

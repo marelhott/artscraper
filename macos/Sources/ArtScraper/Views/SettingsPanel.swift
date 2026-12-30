@@ -1,45 +1,32 @@
 import SwiftUI
 
-/// Pravý panel „Nastavení hledání“.
+/// Nastavení hledání v dolní části levého panelu.
 struct SettingsPanel: View {
     @Bindable var store: AppStore
-    @Binding var isVisible: Bool
     @State private var filtersExpanded = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Nastavení hledání").font(Studio.small)
-                Spacer()
-                IconButton(icon: "xmark", title: "Zavřít nastavení") { isVisible = false }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 4)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch store.mode {
-                    case .text: sources
-                    case .image: imageSettings
-                    }
-                    divider
-                    qualitySettings
-                    divider
-                    amount
-                    divider
-                    filters
-                    divider
-                    folder
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                switch store.mode {
+                case .text: sources
+                case .image: imageSettings
                 }
-                .padding(16)
+                divider
+                qualitySettings
+                divider
+                amount
+                divider
+                filters
+                divider
+                folder
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 12)
         }
-        .font(Studio.body)
+        .font(.system(size: 13))
         .foregroundStyle(Studio.text)
         .toggleStyle(StudioToggleStyle())
-        .frame(width: Studio.panelWidth)
-        .background(Studio.surface)
     }
 
     private var divider: some View { Rectangle().fill(Studio.outlineFaint).frame(height: 1) }
